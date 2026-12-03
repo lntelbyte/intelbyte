@@ -1,70 +1,55 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.Drawing.Text;
 using System.Windows.Forms;
 
 internal sealed class InputPrompt : IbForm
 {
-    private const int Pad = 28;
-    private const int Header = 48;
-    private const int Dot = 11;
-    private const int Mark = 52;
-    private const int WellH = 72;
-    private const int WellGap = 14;
-    private const int BtnW = 112;
-    private const int BtnH = 40;
+    private const int Pad = 24;
+    private const int Header = 36;
+    private const int WellH = 58;
+    private const int WellGap = 12;
+    private const int BtnW = 96;
+    private const int BtnH = 36;
 
     private readonly GlassField _real;
     private readonly GlassField _fake;
-    private readonly Image _logo;
     private readonly Font _fBrand;
-    private readonly Font _fTitle;
+    private readonly Font _fHeading;
     private readonly Font _fMeta;
     private readonly Font _fBtn;
     private readonly Font _fNav;
-    private readonly string _kind;
-    private readonly string _kindTag;
-    private readonly string _heading;
-    private readonly string _sub;
+    private readonly DibSurface _dib = new DibSurface();
 
-    private Bitmap _frost;
-    private int _bmpW, _bmpH;
-    private Rectangle _rClose, _rMark, _rReal, _rFake, _rOk, _rCancel;
+    private string _kind;
+    private string _heading;
+    private string _sub;
+
+    private Rectangle _rClose, _rSegTrack, _rReal, _rFake, _rOk, _rCancel;
+    private Rectangle[] _rSegs = new Rectangle[3];
+    private readonly string[] _segKinds = { "email", "phone", "custom" };
+    private readonly string[] _segLabels = { "Email", "Phone", "Custom" };
     private int _hot = -1;
     private bool _pressed;
 
+    private readonly System.Windows.Forms.Timer _animTimer;
+    private readonly Stopwatch _animClock = new Stopwatch();
+    private float _segAnimX;
+    private float _segAnimW;
+    private bool _segAnimInit;
+
+    public string Kind { get { return _kind; } }
     public string Value { get { return _real.Box.Text; } }
     public string Fake { get { return _fake.Box.Text; } }
 
     public InputPrompt(string kind)
     {
-        _kind = (kind ?? "email").ToLowerInvariant();
-        if (_kind == "phone")
-        {
-            _kindTag = "PHONE";
-            _heading = "Hide a phone";
-            _sub = "This number never appears on stream or recordings.";
-        }
-        else if (_kind == "custom")
-        {
-            _kindTag = "CUSTOM";
-            _heading = "Hide custom text";
-            _sub = "A name, handle, or any other text you want masked.";
-        }
-        else
-        {
-            _kind = "email";
-            _kindTag = "EMAIL";
-            _heading = "Hide an email";
-            _sub = "This address never appears on stream or recordings.";
-        }
-
         Text = "IntelByte";
         StartPosition = FormStartPosition.CenterParent;
         MinimizeBox = false;
-        ClientSize = new Size(480, 456);
-        Font = new Font("Segoe UI", 9.5f);
+        ClientSize = new Size(430, 366);
+        Font = Program.LoadUiFont(9.2f, 400);
         var ico = Program.LoadIconFull();
         if (ico != null) Icon = ico;
         ShowInTaskbar = false;
@@ -72,34 +57,132 @@ internal sealed class InputPrompt : IbForm
         AutoValidate = AutoValidate.Disable;
         CausesValidation = false;
 
-        _logo = Program.LoadLogo();
-        _fBrand = Program.LoadDetectiveFont(11f);
-        _fTitle = Program.LoadDetectiveFont(20f);
-        _fMeta = new Font("Segoe UI", 9.5f);
-        _fBtn = new Font("Segoe UI Semibold", 11f);
-        _fNav = new Font("Segoe UI Semibold", 8.5f);
+        _fBrand = Program.LoadUiFont(8.2f, 600);
+        _fHeading = Program.LoadUiFont(13f, 600);
+        _fMeta = Program.LoadUiFont(8.4f, 400);
+        _fBtn = Program.LoadUiFont(9.2f, 600);
+        _fNav = Program.LoadUiFont(8.4f, 500);
 
-        _real = MakeField(_kind == "phone" ? "+1 555 0100" : _kind == "custom" ? "a name, handle, or any text" : "name@company.com", "VALUE", null);
+        _real = MakeField("name@company.com", "VALUE", null);
         _fake = MakeField("leave empty for a random mask", "SHOW INSTEAD", "optional");
         Controls.Add(_real);
         Controls.Add(_fake);
 
+        _animTimer = new System.Windows.Forms.Timer { Interval = 16 };
+        _animTimer.Tick += OnAnimTick;
+
+        ApplyKind(kind);
+        LayoutFields();
+        SnapSegToCurrent();
+
         KeyDown += OnKeys;
         Shown += delegate
         {
-            RebuildFrost();
             LayoutFields();
+            if (!_segAnimInit) SnapSegToCurrent();
             _real.Box.Focus();
             Invalidate();
         };
         SizeChanged += delegate
         {
             if (IsDisposed || Disposing) return;
-            RebuildFrost();
             LayoutFields();
+            SnapSegToCurrent();
             Invalidate();
         };
-        StreamCapture.Attach(this);
+        if (Environment.GetEnvironmentVariable("INTELBYTE_GUI_PREVIEW") != "1")
+            StreamCapture.Attach(this);
+    }
+
+    private int ActiveKindIndex()
+    {
+        for (var i = 0; i < _segKinds.Length; i++)
+            if (_segKinds[i] == _kind) return i;
+        return 0;
+    }
+
+    private void SnapSegToCurrent()
+    {
+        var sr = _rSegs[ActiveKindIndex()];
+        if (sr.Width > 0)
+        {
+            _segAnimX = sr.X;
+            _segAnimW = sr.Width;
+            _segAnimInit = true;
+        }
+    }
+
+    private void StartAnim()
+    {
+        if (IsDisposed || Disposing) return;
+        if (!_animClock.IsRunning) _animClock.Restart();
+        if (!_animTimer.Enabled) _animTimer.Start();
+    }
+
+    private void OnAnimTick(object sender, EventArgs e)
+    {
+        if (IsDisposed || Disposing)
+        {
+            _animTimer.Stop();
+            return;
+        }
+        var dt = (float)_animClock.Elapsed.TotalSeconds;
+        _animClock.Restart();
+        if (dt < 0.004f) dt = 0.016f;
+        if (dt > 0.05f) dt = 0.05f;
+
+        var needRepaint = false;
+        var stillRunning = false;
+
+        if (_segAnimInit)
+        {
+            var target = _rSegs[ActiveKindIndex()];
+            var mx = UiAnim.StepToward(ref _segAnimX, target.X, 22f, dt, 0.35f);
+            var mw = UiAnim.StepToward(ref _segAnimW, target.Width, 22f, dt, 0.35f);
+            if (mx || mw)
+            {
+                needRepaint = true;
+                if (Math.Abs(_segAnimX - target.X) > 0.35f || Math.Abs(_segAnimW - target.Width) > 0.35f)
+                    stillRunning = true;
+            }
+        }
+
+        if (needRepaint) Invalidate();
+
+        if (!stillRunning)
+        {
+            _animTimer.Stop();
+            _animClock.Stop();
+        }
+    }
+
+    private void ApplyKind(string kind)
+    {
+        var k = (kind ?? "email").ToLowerInvariant();
+        if (k == "phone")
+        {
+            _kind = "phone";
+            _heading = "Hide a phone number";
+            _sub = "This number never appears on stream or recordings.";
+            _real.Ghost = "+1 555 0100";
+        }
+        else if (k == "custom")
+        {
+            _kind = "custom";
+            _heading = "Hide custom text";
+            _sub = "A name, handle, or any text you want masked.";
+            _real.Ghost = "a name, handle, or any text";
+        }
+        else
+        {
+            _kind = "email";
+            _heading = "Hide an email";
+            _sub = "This address never appears on stream or recordings.";
+            _real.Ghost = "name@company.com";
+        }
+        if (_segAnimInit && Visible) StartAnim();
+        _real.Invalidate();
+        Invalidate();
     }
 
     private GlassField MakeField(string ghost, string kicker, string optional)
@@ -108,9 +191,8 @@ internal sealed class InputPrompt : IbForm
         {
             Kicker = kicker,
             Optional = optional,
+            OuterBg = Color.FromArgb(142, 10, 10, 14),
         };
-        box.Box.Font = new Font("Segoe UI", 12.5f);
-        box.Box.Visible = true;
         box.Box.GotFocus += delegate { if (!IsDisposed && !Disposing) Invalidate(); };
         box.Box.LostFocus += delegate { if (!IsDisposed && !Disposing) Invalidate(); };
         return box;
@@ -118,32 +200,24 @@ internal sealed class InputPrompt : IbForm
 
     private void LayoutFields()
     {
-        var yDot = (Header - Dot) / 2;
-        _rClose = new Rectangle(Pad, yDot, Dot, Dot);
+        _rClose = new Rectangle(Width - 36, 5, 28, 26);
 
-        var top = Header + Pad;
-        _rMark = new Rectangle(Pad, top, Mark, Mark);
+        var innerW = Width - Pad * 2;
+        _rSegTrack = new Rectangle(Pad, Header + 16, innerW, 32);
+        var sw = (innerW - 8) / 3;
+        _rSegs[0] = new Rectangle(_rSegTrack.X + 4, _rSegTrack.Y + 4, sw, 24);
+        _rSegs[1] = new Rectangle(_rSegs[0].Right, _rSegTrack.Y + 4, sw, 24);
+        _rSegs[2] = new Rectangle(_rSegs[1].Right, _rSegTrack.Y + 4, _rSegTrack.Right - 4 - _rSegs[1].Right, 24);
 
-        var wellsTop = _rMark.Bottom + 28;
-        _rReal = new Rectangle(Pad, wellsTop, Width - Pad * 2, WellH);
-        _rFake = new Rectangle(Pad, _rReal.Bottom + WellGap, Width - Pad * 2, WellH);
+        var wellsTop = _rSegTrack.Bottom + 62;
+        _rReal = new Rectangle(Pad, wellsTop, innerW, WellH);
+        _rFake = new Rectangle(Pad, _rReal.Bottom + WellGap, innerW, WellH);
 
         _rOk = new Rectangle(Width - Pad - BtnW, Height - Pad - BtnH, BtnW, BtnH);
-        _rCancel = new Rectangle(_rOk.X - 20 - 88, _rOk.Y, 88, BtnH);
+        _rCancel = new Rectangle(_rOk.X - 10 - BtnW, _rOk.Y, BtnW, BtnH);
 
         _real.Bounds = _rReal;
         _fake.Bounds = _rFake;
-    }
-
-    private void RebuildFrost()
-    {
-        if (IsDisposed || Disposing || Width < 8 || Height < 8) return;
-        if (_bmpW == Width && _bmpH == Height && _frost != null) return;
-        if (_frost != null) { _frost.Dispose(); _frost = null; }
-        _bmpW = Width;
-        _bmpH = Height;
-        try { _frost = GlassPaint.MakeFrost(Width, Height, _logo); }
-        catch { _frost = null; }
     }
 
     private void OnKeys(object sender, KeyEventArgs e)
@@ -164,6 +238,7 @@ internal sealed class InputPrompt : IbForm
     {
         if (string.IsNullOrWhiteSpace(_real.Box.Text))
         {
+            _real.Box.Visible = true;
             _real.Box.Focus();
             Invalidate();
             return;
@@ -171,81 +246,128 @@ internal sealed class InputPrompt : IbForm
         DialogResult = DialogResult.OK;
     }
 
-    protected override void OnPaintBackground(PaintEventArgs e) { }
-
     protected override void OnPaint(PaintEventArgs e)
     {
         if (IsDisposed || Disposing) return;
         try
         {
-            PaintCard(e.Graphics);
+            var nativeRound = DwmChrome.HasNativeRounding(this);
+            _dib.Paint(e.Graphics, Width, Height, delegate(Graphics g)
+            {
+                PaintCard(g, !nativeRound);
+            });
         }
         catch {}
     }
 
-    private void PaintCard(Graphics g)
+    private void PaintCard(Graphics g, bool roundedBorder)
     {
-        LayoutFields();
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-        g.PixelOffsetMode = PixelOffsetMode.None;
-        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        GlassPaint.FillGlassTint(g, new Rectangle(0, 0, Width, Height), true, roundedBorder);
 
-        var card = ClientRectangle;
-        GlassPaint.FillCard(g, card, _frost);
+        using (var pen = new Pen(Color.FromArgb(18, 255, 255, 255), 1f))
+            g.DrawLine(pen, 1, Header, Math.Max(1, Width - 2), Header);
 
-        GlassPaint.DrawDot(g, _rClose, Color.FromArgb(255, 95, 86), _hot == 0);
+        PaintUtil.DrawText(g, "ADD MASK", _fBrand,
+            new Rectangle(24, 0, 140, Header), Color.FromArgb(161, 161, 170),
+            StringAlignment.Near, StringAlignment.Center, false);
 
-        DrawHeaderBrand(g);
-        TextRenderer.DrawText(g, _kindTag, _fNav,
-            new Rectangle(Width - Pad - 80, 0, 80, Header), Color.FromArgb(186, 186, 190),
-            TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+        if (_hot == 0)
+        {
+            using (var p = UiShapes.RoundedRect(_rClose, 6))
+            using (var b = new SolidBrush(Color.FromArgb(215, 239, 68, 68)))
+                g.FillPath(b, p);
+        }
+        var cx = _rClose.X + _rClose.Width / 2f;
+        var cy = _rClose.Y + _rClose.Height / 2f;
+        using (var pen = new Pen(_hot == 0 ? Color.White : Color.FromArgb(182, 182, 192), 1.35f))
+        {
+            pen.StartCap = LineCap.Round;
+            pen.EndCap = LineCap.Round;
+            g.DrawLine(pen, cx - 4f, cy - 4f, cx + 4f, cy + 4f);
+            g.DrawLine(pen, cx + 4f, cy - 4f, cx - 4f, cy + 4f);
+        }
 
-        using (var p = new Pen(Color.FromArgb(36, 255, 255, 255)))
-            g.DrawLine(p, Pad, Header, Width - Pad, Header);
+        // Segmented kind selector (frosted glass)
+        using (var tp = UiShapes.RoundedRect(_rSegTrack, 9))
+        using (var tb = new SolidBrush(Color.FromArgb(88, 16, 16, 22)))
+            g.FillPath(tb, tp);
+        GlassPaint.DrawTopSpecular(g, _rSegTrack, 9, 18);
+        using (var tp = UiShapes.RoundedRect(_rSegTrack, 9))
+        using (var tpen = new Pen(Color.FromArgb(30, 255, 255, 255), 1f))
+            g.DrawPath(tpen, tp);
 
-        GlassPaint.DrawMark(g, _rMark, _logo);
+        // Hover pill behind non-active segment
+        for (var i = 0; i < 3; i++)
+        {
+            if (_hot == 10 + i && _segKinds[i] != _kind)
+            {
+                using (var sp = UiShapes.RoundedRect(_rSegs[i], 6))
+                using (var sb = new SolidBrush(Color.FromArgb(24, 255, 255, 255)))
+                    g.FillPath(sb, sp);
+            }
+        }
 
-        var copy = new Rectangle(_rMark.Right + 16, _rMark.Y, Width - Pad - _rMark.Right - 16, Mark);
-        TextRenderer.DrawText(g, _heading, _fTitle,
-            new Rectangle(copy.X, copy.Y + 2, copy.Width, 28), Color.FromArgb(244, 244, 246),
-            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
-        TextRenderer.DrawText(g, _sub, _fMeta,
-            new Rectangle(copy.X, copy.Y + 28, copy.Width, 22), Color.FromArgb(150, 150, 154),
-            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
+        // Smoothly sliding active pill
+        var activeIdx = ActiveKindIndex();
+        var pillX = _segAnimInit ? _segAnimX : _rSegs[activeIdx].X;
+        var pillW = _segAnimInit ? _segAnimW : _rSegs[activeIdx].Width;
+        var pillRect = new Rectangle((int)Math.Round(pillX), _rSegs[0].Y, Math.Max(8, (int)Math.Round(pillW)), _rSegs[0].Height);
+        using (var sp = UiShapes.RoundedRect(pillRect, 6))
+        using (var sb = new SolidBrush(AppTheme.ActiveFill))
+            g.FillPath(sb, sp);
 
-        TextRenderer.DrawText(g, "Enter to add  ·  Esc to cancel", _fMeta,
-            new Rectangle(Pad, _rOk.Y, Math.Max(40, _rCancel.X - Pad - 8), BtnH),
-            Color.FromArgb(120, 120, 124),
-            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+        for (var i = 0; i < 3; i++)
+        {
+            var sr = _rSegs[i];
+            var hot = _hot == 10 + i;
+            var overlapLeft = Math.Max(pillX, sr.X);
+            var overlapRight = Math.Min(pillX + pillW, sr.Right);
+            var overlap = sr.Width > 0 ? UiAnim.Clamp01((overlapRight - overlapLeft) / sr.Width) : 0f;
+            var baseCol = hot ? Color.White : AppTheme.TextSecondary;
+            var ink = UiAnim.LerpColor(baseCol, AppTheme.ActiveInk, overlap);
+            PaintUtil.DrawText(g, _segLabels[i], _fNav, sr, ink,
+                StringAlignment.Center, StringAlignment.Center, false);
+        }
 
-        var cancelCol = _hot == 2 ? Color.White : Color.FromArgb(186, 186, 190);
-        TextRenderer.DrawText(g, "Cancel", _fBtn, _rCancel, cancelCol,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        PaintUtil.DrawText(g, _heading, _fHeading,
+            new Rectangle(Pad, _rSegTrack.Bottom + 14, Width - Pad * 2, 24), AppTheme.TextPrimary,
+            StringAlignment.Near, StringAlignment.Center, false);
 
-        var add = _rOk;
-        if (_pressed && _hot == 1) add.Inflate(-2, -2);
-        var addFill = _hot == 1
-            ? Color.FromArgb(244, 244, 246)
-            : Color.FromArgb(220, 220, 224);
-        using (var addPath = UiShapes.RoundedRect(add, add.Height / 2))
-        using (var b = new SolidBrush(addFill))
-            g.FillPath(b, addPath);
-        TextRenderer.DrawText(g, "Add", _fBtn, add, Color.FromArgb(18, 18, 20),
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        PaintUtil.DrawText(g, _sub, _fMeta,
+            new Rectangle(Pad, _rSegTrack.Bottom + 38, Width - Pad * 2, 18), AppTheme.TextSecondary,
+            StringAlignment.Near, StringAlignment.Center, false);
+
+        var okHot = _hot == 1;
+        var cancelHot = _hot == 2;
+
+        using (var cp = UiShapes.RoundedRect(_rCancel, 9))
+        using (var cb = new SolidBrush(cancelHot ? Color.FromArgb(115, 32, 32, 40) : Color.FromArgb(82, 16, 16, 22)))
+            g.FillPath(cb, cp);
+        GlassPaint.DrawTopSpecular(g, _rCancel, 9, cancelHot ? 30 : 20);
+        using (var cp = UiShapes.RoundedRect(_rCancel, 9))
+        using (var cpen = new Pen(Color.FromArgb(cancelHot ? 52 : 30, 255, 255, 255), 1f))
+            g.DrawPath(cpen, cp);
+        PaintUtil.DrawText(g, "Cancel", _fBtn, _rCancel,
+            cancelHot ? Color.White : AppTheme.TextSecondary,
+            StringAlignment.Center, StringAlignment.Center, false);
+
+        var okFill = okHot ? Color.White : AppTheme.ActiveFill;
+        if (_pressed && okHot) okFill = Color.FromArgb(210, 210, 216);
+        using (var op = UiShapes.RoundedRect(_rOk, 9))
+        using (var ob = new SolidBrush(okFill))
+            g.FillPath(ob, op);
+        PaintUtil.DrawText(g, "Add", _fBtn, _rOk, AppTheme.ActiveInk,
+            StringAlignment.Center, StringAlignment.Center, false);
     }
 
-    private void DrawHeaderBrand(Graphics g)
+    private int Hit(Point pt)
     {
-        var mark = 18;
-        var name = TextRenderer.MeasureText(g, "intelbyte", _fBrand, new Size(400, 40), TextFormatFlags.NoPadding);
-        var total = mark + 8 + name.Width;
-        var x = (Width - total) / 2;
-        var y = (Header - mark) / 2;
-        GlassPaint.DrawMark(g, new Rectangle(x, y, mark, mark), _logo);
-        TextRenderer.DrawText(g, "intelbyte", _fBrand,
-            new Rectangle(x + mark + 8, 0, name.Width + 8, Header), Color.FromArgb(210, 210, 214),
-            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+        if (_rClose.Contains(pt)) return 0;
+        if (_rOk.Contains(pt)) return 1;
+        if (_rCancel.Contains(pt)) return 2;
+        for (var i = 0; i < 3; i++)
+            if (_rSegs[i].Contains(pt)) return 10 + i;
+        return -1;
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -262,10 +384,9 @@ internal sealed class InputPrompt : IbForm
 
     protected override void OnMouseLeave(EventArgs e)
     {
-        if (_hot != -1 || _pressed)
+        if (_hot != -1)
         {
             _hot = -1;
-            _pressed = false;
             Cursor = Cursors.Default;
             Invalidate();
         }
@@ -274,24 +395,17 @@ internal sealed class InputPrompt : IbForm
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
-        if (e.Button != MouseButtons.Left)
-        {
-            base.OnMouseDown(e);
-            return;
-        }
+        if (e.Button != MouseButtons.Left) { base.OnMouseDown(e); return; }
         var hot = Hit(e.Location);
-        if (hot == 1)
+        if (hot == 0 || hot == 2) { DialogResult = DialogResult.Cancel; return; }
+        if (hot == 1) { _pressed = true; Invalidate(); return; }
+        if (hot >= 10 && hot <= 12)
         {
-            _pressed = true;
-            Invalidate();
+            ApplyKind(_segKinds[hot - 10]);
+            _real.Box.Focus();
             return;
         }
-        if (hot == 0 || hot == 2)
-        {
-            DialogResult = DialogResult.Cancel;
-            return;
-        }
-        if (e.Y < Header) NativeMethods.DragMove(this);
+        NativeMethods.DragMove(this);
     }
 
     protected override void OnMouseUp(MouseEventArgs e)
@@ -299,36 +413,24 @@ internal sealed class InputPrompt : IbForm
         if (_pressed)
         {
             _pressed = false;
+            Invalidate();
             if (Hit(e.Location) == 1) Accept();
-            else Invalidate();
         }
         base.OnMouseUp(e);
-    }
-
-    private int Hit(Point pt)
-    {
-        if (_rClose.Contains(pt)) return 0;
-        if (_rOk.Contains(pt)) return 1;
-        if (_rCancel.Contains(pt)) return 2;
-        return -1;
     }
 
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
-            try
-            {
-                if (_frost != null) { _frost.Dispose(); _frost = null; }
-                if (_logo != null) _logo.Dispose();
-                _fBrand.Dispose();
-                _fTitle.Dispose();
-                _fMeta.Dispose();
-                _fBtn.Dispose();
-                _fNav.Dispose();
-            }
-            catch {}
+            try { _animTimer.Stop(); _animTimer.Dispose(); } catch {}
+            _dib.Dispose();
+            _fBrand.Dispose();
+            _fHeading.Dispose();
+            _fMeta.Dispose();
+            _fBtn.Dispose();
+            _fNav.Dispose();
         }
-        try { base.Dispose(disposing); } catch {}
+        base.Dispose(disposing);
     }
 }

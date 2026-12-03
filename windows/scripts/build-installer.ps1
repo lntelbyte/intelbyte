@@ -36,14 +36,20 @@ $refs = @(
 $src = @(
   (Join-Path $WindowsRoot 'installer\Program.cs'),
   (Join-Path $WindowsRoot 'installer\InstallerForm.cs'),
+  (Join-Path $WindowsRoot 'installer\InstallerChrome.cs'),
   (Join-Path $WindowsRoot 'installer\AssemblyInfo.cs')
 )
 $ico = Join-Path $WindowsRoot 'launcher\intelbyte.ico'
+$L = Join-Path $WindowsRoot 'launcher'
 
 & $Csc /nologo /optimize /target:winexe /platform:anycpu /out:$InstallerExe `
   $refs `
   "/win32icon:$ico" `
   "/resource:$PayloadZip,IntelByteSetup.Payload.zip" `
+  "/resource:$L\intelbyte-logo-source.png,IntelByteSetup.Mark.png" `
+  "/resource:$L\Inter-Regular.ttf,IntelByteSetup.Inter-Regular.ttf" `
+  "/resource:$L\Inter-Medium.ttf,IntelByteSetup.Inter-Medium.ttf" `
+  "/resource:$L\Inter-SemiBold.ttf,IntelByteSetup.Inter-SemiBold.ttf" `
   $src
 
 if ($LASTEXITCODE -ne 0) { throw 'Installer compile failed' }

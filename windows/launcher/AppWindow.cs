@@ -17,8 +17,15 @@ internal sealed class AppWindow : IbForm
     private readonly bool _startMinimized;
 
     private readonly GlassView _ui;
+    private readonly HoneypotManager _honeypot;
 
     private NotifyIcon _tray;
+    private bool _externalQuit;
+    private System.Windows.Forms.Timer _statusTimer;
+    private readonly HashSet<string> _notifiedUnprot = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    private string[] _balloonReopenIds;
+    private int _lastWireTick;
+    private volatile bool _wiring;
     private System.Windows.Forms.Timer _refreshTimer;
     private System.Windows.Forms.Timer _updateTimer;
     private bool _running;
@@ -35,6 +42,12 @@ internal sealed class AppWindow : IbForm
     public static readonly int WmShowIntelByte =
         NativeMethods.RegisterWindowMessage("IntelByte_Show_Message_v1");
 
+    public static readonly int WmQuitIntelByte =
+        NativeMethods.RegisterWindowMessage("IntelByte_Quit_Message_v1");
+
+    public static readonly int WmUpgradeQuitIntelByte =
+        NativeMethods.RegisterWindowMessage("IntelByte_UpgradeQuit_Message_v1");
+
     public AppWindow(string node, string bin, string app, bool startMinimized)
     {
         _node = node;
@@ -44,9 +57,19 @@ internal sealed class AppWindow : IbForm
         _allowShow = !startMinimized;
 
         Text = "IntelByte";
-        StartPosition = FormStartPosition.CenterScreen;
         MinimizeBox = true;
-        ClientSize = new Size(880, 540);
+        ClientSize = new Size(760, 480);
+        if (startMinimized)
+        {
+            ShowInTaskbar = false;
+            WindowState = FormWindowState.Minimized;
+            StartPosition = FormStartPosition.Manual;
+            Location = new Point(-32000, -32000);
+        }
+        else
+        {
+            StartPosition = FormStartPosition.CenterScreen;
+        }
         Font = new Font("Segoe UI", 9.5f);
         var full = Program.LoadIconFull();
         if (full != null) Icon = full;
@@ -70,14 +93,26 @@ internal sealed class AppWindow : IbForm
             StreamCapture.SetHidden(_ui.StreamProof);
             _ui.Invalidate();
         };
+        _ui.TrapToggleClick += delegate { OnTrapToggled(); };
+        _ui.KillSwitchToggleClick += delegate { OnKillSwitchToggled(); };
+        _ui.StrictModeToggleClick += delegate { OnStrictModeToggled(); };
+        _ui.SetupGuardClick += delegate { SetupGuardAsync(false); };
+        _ui.TestTrapClick += delegate { _honeypot.SimulateTestAlert(); };
+        _ui.RestoreNetClick += delegate { RestoreNetAsync(); };
+        _ui.ReopenClick += delegate(string[] ids) { ReopenProtected(ids); };
         _ui.Field.KeyDown += AddFieldKeyDown;
         Controls.Add(_ui);
+
+        _honeypot = new HoneypotManager();
+        _honeypot.StateChanged += delegate { SyncTrapUi(); };
+        _honeypot.TrapTriggered += OnTrapTriggered;
+        SyncTrapUi();
 
         Load += delegate { BeginUpdateCheck(); };
 
         SetupTray();
 
-        _refreshTimer = new System.Windows.Forms.Timer { Interval = 5000 };
+        _refreshTimer = new System.Windows.Forms.Timer { Interval = 15000 };
         _refreshTimer.Tick += delegate { if (!_busy) RefreshAsync(false); };
         if (!startMinimized) _refreshTimer.Start();
 
@@ -95,24 +130,68 @@ internal sealed class AppWindow : IbForm
 
         if (Environment.GetEnvironmentVariable("INTELBYTE_GUI_PREVIEW") != "1")
             StreamCapture.Attach(this);
+
+        // Started hidden (--minimized / by the guard) the form may never get a window,
+        // so the broadcast quit/show messages would have nowhere to land: create it now.
+        try { var h = Handle; } catch {}
+
+        // Second quit channel that doesn't depend on window messages (job objects with a
+        // private atom table, hidden windows): named events for external --quit and verified upgrades.
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            try
+            {
+                using (var quit = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\IntelByte_Quit_v1"))
+                using (var upg = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\IntelByte_UpgradeQuit_v1"))
+                {
+                    WaitHandle.WaitAny(new WaitHandle[] { quit, upg });
+                    if (IsDisposed) return;
+                    BeginInvoke((Action)delegate { _externalQuit = true; _reallyQuit = true; try { Close(); } catch {} });
+                }
+            }
+            catch {}
+        });
+
+        // Light status poll (status.json only): keeps connected / unprotected apps
+        // current even while the window is hidden in the tray.
+        _statusTimer = new System.Windows.Forms.Timer { Interval = 2500 };
+        _statusTimer.Tick += delegate { PollStatus(); };
+        if (Environment.GetEnvironmentVariable("INTELBYTE_GUI_PREVIEW") != "1")
+            _statusTimer.Start();
+    }
+
+    private void EnsureBooted()
+    {
+        if (_bootDone) return;
+        _bootDone = true;
+        _ui.Startup = StartupEnabled();
+        AutoStart();
+        if (Environment.GetEnvironmentVariable("INTELBYTE_GUI_PREVIEW") != "1")
+        {
+            _honeypot.StartIfEnabled();
+            RefreshGuardStatusAsync();
+        }
+        // Start the update check independently of the shield boot callback. The
+        // shield can take a while on a first run, and should not delay updates.
+        BeginUpdateCheck();
     }
 
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
-        if (_bootDone) return;
-        _bootDone = true;
-        _ui.Startup = StartupEnabled();
-        AutoStart();
-        // Start the update check independently of the shield boot callback. The
-        // shield can take a while on a first run, and should not delay updates.
-        BeginUpdateCheck();
+        EnsureBooted();
         if (_startMinimized) HideToTray();
     }
 
     protected override void SetVisibleCore(bool value)
     {
-        if (!_allowShow && _startMinimized) { base.SetVisibleCore(false); return; }
+        if (!_allowShow && _startMinimized)
+        {
+            base.SetVisibleCore(false);
+            if (!IsHandleCreated) CreateHandle();
+            EnsureBooted();
+            return;
+        }
         base.SetVisibleCore(value);
     }
 
@@ -123,22 +202,50 @@ internal sealed class AppWindow : IbForm
             try { ShowFromTray(); } catch {}
             return;
         }
+        if (m.Msg == WmQuitIntelByte || m.Msg == WmUpgradeQuitIntelByte)
+        {
+            _externalQuit = true;
+            _reallyQuit = true;
+            try { Close(); } catch {}
+            return;
+        }
         base.WndProc(ref m);
     }
 
     private void SetupTray()
     {
         _tray = new NotifyIcon();
-        var ico = Program.LoadIcon(16);
+        // White mark on a dark taskbar, black mark on a light one; follows theme / DPI changes.
+        var ico = Program.LoadTrayIcon();
         _tray.Icon = ico != null ? ico : (Icon ?? SystemIcons.Application);
+        Microsoft.Win32.SystemEvents.UserPreferenceChanged += delegate
+        {
+            try
+            {
+                if (IsDisposed || _tray == null) return;
+                BeginInvoke(new Action(delegate
+                {
+                    var fresh = Program.LoadTrayIcon();
+                    if (fresh != null && _tray != null) _tray.Icon = fresh;
+                }));
+            }
+            catch {}
+        };
         _tray.Text = "IntelByte — screen privacy";
         _tray.Visible = true;
         _tray.DoubleClick += delegate { ShowFromTray(); };
+        _tray.BalloonTipClicked += delegate
+        {
+            var ids = _balloonReopenIds;
+            _balloonReopenIds = null;
+            if (ids != null && ids.Length > 0) ReopenProtected(ids);
+        };
 
         var menu = new ContextMenuStrip();
         menu.Items.Add("Open IntelByte", null, delegate { ShowFromTray(); });
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Start / Stop protection", null, delegate { ToggleShield(); });
+        menu.Items.Add("Restore Internet", null, delegate { RestoreNetAsync(); });
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Quit", null, delegate { _reallyQuit = true; Close(); });
         _tray.ContextMenuStrip = menu;
@@ -149,9 +256,10 @@ internal sealed class AppWindow : IbForm
         _allowShow = false;
         if (_refreshTimer != null) _refreshTimer.Stop();
         Hide();
-        if (!_balloonShown)
+        if (!_balloonShown && !QuietTest.IsActive())
         {
             _balloonShown = true;
+            _balloonReopenIds = null;
             try { _tray.ShowBalloonTip(2500, "IntelByte", "Still protecting in the background. Right-click the tray icon to quit.", ToolTipIcon.None); }
             catch {}
         }
@@ -160,8 +268,18 @@ internal sealed class AppWindow : IbForm
     private void ShowFromTray()
     {
         _allowShow = true;
+        ShowInTaskbar = true;
+        if (Location.X < -10000 || Location.Y < -10000)
+        {
+            var area = Screen.PrimaryScreen != null
+                ? Screen.PrimaryScreen.WorkingArea
+                : new Rectangle(0, 0, 1280, 720);
+            Location = new Point(
+                area.Left + Math.Max(0, (area.Width - Width) / 2),
+                area.Top + Math.Max(0, (area.Height - Height) / 2));
+        }
+        WindowState = FormWindowState.Normal;
         Show();
-        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
         BringToFront();
         Activate();
         if (_refreshTimer != null && !_refreshTimer.Enabled) _refreshTimer.Start();
@@ -176,9 +294,264 @@ internal sealed class AppWindow : IbForm
             HideToTray();
             return;
         }
+        // Deliberate exit (Quit, update, --quit, shutdown): tell the guard so it doesn't
+        // treat our disappearance as tampering and restart us.
+        // An external "--quit" (any program can send it) does NOT say BYE, so the guard's
+        // watchdog brings protection back unless the user quit from the tray or we're updating.
+        if (!_externalQuit) NetGuardClient.SayBye();
         if (_tray != null) _tray.Visible = false;
         if (_updateTimer != null) _updateTimer.Stop();
+        try { if (_honeypot != null) _honeypot.Dispose(); } catch {}
         base.OnFormClosing(e);
+    }
+
+    private void SyncTrapUi()
+    {
+        if (IsDisposed || Disposing || _honeypot == null) return;
+        Action apply = delegate
+        {
+            if (IsDisposed || Disposing) return;
+            _ui.TrapEnabled = _honeypot.Enabled;
+            _ui.KillSwitchEnabled = _honeypot.KillSwitchEnabled;
+            _ui.StrictMode = _honeypot.StrictMode;
+            _ui.TrapArmedCount = _honeypot.ArmedCount;
+            _ui.TrapStatus = _honeypot.LastStatus;
+            _ui.NetworkKilled = NetGuard.IsNetworkKilledFlag();
+        };
+        if (InvokeRequired && IsHandleCreated)
+        {
+            try { BeginInvoke(apply); } catch {}
+        }
+        else
+        {
+            apply();
+        }
+    }
+
+    private void RefreshGuardStatusAsync()
+    {
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            var running = NetGuardClient.IsGuardUsable();
+            var outdated = !running && (NetGuardClient.IsGuardRunning() || ShieldTrust.GuardInstalled);
+            var killed = NetGuard.IsNetworkKilledFlag();
+            if (IsDisposed || Disposing || !IsHandleCreated) return;
+            try
+            {
+                BeginInvoke((Action)delegate
+                {
+                    if (IsDisposed || Disposing) return;
+                    _ui.GuardActive = running;
+                    _ui.GuardOutdated = outdated;
+                    _ui.NetworkKilled = killed;
+                    if (killed)
+                    {
+                        ShowAlertDialog(new TrapEventArgs
+                        {
+                            TrapLabel = "Previous Security Lock",
+                            TrapPath = NetGuard.KillStatePath,
+                            NetworkCut = true,
+                            IsTest = false,
+                            Timestamp = DateTime.Now,
+                            Reason = "Internet remained disconnected from a previous Stealer Trap alert.",
+                        });
+                    }
+                });
+            }
+            catch {}
+        });
+    }
+
+    private void OnTrapToggled()
+    {
+        var want = !_honeypot.Enabled;
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            _honeypot.SetEnabled(want);
+            SyncTrapUi();
+        });
+    }
+
+    private void OnKillSwitchToggled()
+    {
+        var want = !_honeypot.KillSwitchEnabled;
+        if (want && !_ui.GuardActive)
+        {
+            SetupGuardAsync(true);
+            return;
+        }
+        _honeypot.SetKillSwitch(want);
+        SyncTrapUi();
+    }
+
+    private void OnStrictModeToggled()
+    {
+        _honeypot.SetStrictMode(!_honeypot.StrictMode);
+        SyncTrapUi();
+    }
+
+    private void SetupGuardAsync(bool alsoEnableKillSwitch)
+    {
+        _ui.TrapStatus = "Requesting one-time Admin permission…";
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            // Updating Admin Guard + copying the protected shield (~70MB node.exe) can take
+            // longer than the watchdog retry window: suppress false tamper alarms during setup.
+            try { if (_honeypot != null) _honeypot.SuppressGuardWatchdog(45); } catch {}
+            var ok = NetGuard.TriggerElevatedSelf("--install-guard");
+            if (ok)
+            {
+                for (var i = 0; i < 12; i++)
+                {
+                    if (NetGuardClient.IsGuardUsable()) break;
+                    Thread.Sleep(250);
+                }
+            }
+            var running = NetGuardClient.IsGuardUsable();
+            if (running)
+            {
+                if (alsoEnableKillSwitch)
+                    _honeypot.SetKillSwitch(true);
+                else
+                    _honeypot.SyncGuardConfig();
+            }
+            var outdated = !running && (NetGuardClient.IsGuardRunning() || ShieldTrust.GuardInstalled);
+
+            if (IsDisposed || Disposing || !IsHandleCreated) return;
+            try
+            {
+                BeginInvoke((Action)delegate
+                {
+                    if (IsDisposed || Disposing) return;
+                    _ui.GuardActive = running;
+                    _ui.GuardOutdated = outdated;
+                    _ui.KillSwitchEnabled = _honeypot.KillSwitchEnabled;
+                    _ui.TrapStatus = running
+                        ? "Admin Guard installed & running (zero future UAC)."
+                        : "Admin Guard setup cancelled or not running.";
+                });
+            }
+            catch {}
+        });
+    }
+
+    private void RestoreNetAsync()
+    {
+        _ui.TrapStatus = "Restoring internet connection…";
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            var ok = NetGuardClient.RestoreNetwork();
+            var stillCut = NetGuard.IsNetworkKilledFlag();
+            if (IsDisposed || Disposing || !IsHandleCreated) return;
+            try
+            {
+                BeginInvoke((Action)delegate
+                {
+                    if (IsDisposed || Disposing) return;
+                    _ui.NetworkKilled = stillCut;
+                    _ui.TrapStatus = (ok && !stillCut)
+                        ? "Internet connection restored."
+                        : "Could not restore automatically — run IntelByte.exe restore-net as Admin.";
+                });
+            }
+            catch {}
+        });
+    }
+
+    // Incident history users (and support) can review later: one line per alert.
+    private static void LogIncident(TrapEventArgs e)
+    {
+        try
+        {
+            if (e == null || e.IsTest) return;
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "intelbyte");
+            var file = Path.Combine(dir, "alerts.log");
+            var fi = new FileInfo(file);
+            if (fi.Exists && fi.Length > 512 * 1024) { try { File.Delete(file + ".1"); File.Move(file, file + ".1"); } catch {} }
+            var pi = e.ProcessInfo;
+            var line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " | " + (e.TrapLabel ?? "?") + " | " + (e.TrapPath ?? "") +
+                       " | " + (pi != null ? (pi.Name + " (" + pi.Pid + ") " + pi.Path) : "-") +
+                       " | frozen=" + (e.ProcessSuspended ? "yes" : "no") + " net-cut=" + (e.NetworkCut ? "yes" : "no") +
+                       " | " + (e.Reason ?? "") + Environment.NewLine;
+            File.AppendAllText(file, line);
+        }
+        catch {}
+    }
+
+    private void OnTrapTriggered(object sender, TrapEventArgs e)
+    {
+        LogIncident(e);
+        if (IsDisposed || Disposing) return;
+        if (e.Quiet || QuietTest.IsActive()) return; // verified simulator run: enforced + logged, no popup
+        Action show = delegate
+        {
+            if (IsDisposed || Disposing) return;
+            _ui.NetworkKilled = NetGuard.IsNetworkKilledFlag();
+            _ui.TrapStatus = _honeypot.LastStatus;
+            ShowAlertDialog(e);
+        };
+        if (InvokeRequired && IsHandleCreated)
+        {
+            try { BeginInvoke(show); } catch {}
+        }
+        else
+        {
+            show();
+        }
+    }
+
+    private readonly Dictionary<string, int> _recentPopupTicks = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, AlertOverlay> _openPopups = new Dictionary<string, AlertOverlay>(StringComparer.OrdinalIgnoreCase);
+
+    private void ShowAlertDialog(TrapEventArgs e)
+    {
+        try
+        {
+            string dedupKey = null;
+            if (e != null && !e.IsTest)
+            {
+                var pid = e.ProcessInfo != null ? e.ProcessInfo.Pid : 0;
+                dedupKey = (e.TrapLabel ?? "") + "|" + pid + (pid <= 0 ? ("|" + (e.TrapPath ?? "")) : "");
+                AlertOverlay openDlg;
+                if (_openPopups.TryGetValue(dedupKey, out openDlg) && openDlg != null && !openDlg.IsDisposed)
+                {
+                    try { openDlg.BringToFront(); openDlg.Activate(); } catch {}
+                    return;
+                }
+                int prevTick;
+                var nowTick = Environment.TickCount;
+                if (_recentPopupTicks.TryGetValue(dedupKey, out prevTick) && unchecked(nowTick - prevTick) < 15000)
+                    return;
+                if (_recentPopupTicks.Count > 64) _recentPopupTicks.Clear();
+                _recentPopupTicks[dedupKey] = nowTick;
+            }
+
+            var dlg = new AlertOverlay(e, delegate { RestoreNetAsync(); });
+            if (dedupKey != null)
+            {
+                _openPopups[dedupKey] = dlg;
+                var capKey = dedupKey;
+                dlg.FormClosed += delegate
+                {
+                    try
+                    {
+                        AlertOverlay cur;
+                        if (_openPopups.TryGetValue(capKey, out cur) && cur == dlg)
+                            _openPopups.Remove(capKey);
+                    }
+                    catch {}
+                    try { dlg.Dispose(); } catch {}
+                };
+            }
+            else
+            {
+                dlg.FormClosed += delegate { try { dlg.Dispose(); } catch {} };
+            }
+            dlg.Show();
+            dlg.BringToFront();
+            dlg.Activate();
+        }
+        catch {}
     }
 
     private void AutoStart()
@@ -282,6 +655,7 @@ internal sealed class AppWindow : IbForm
     {
         try
         {
+            try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; } catch {}
             var current = Assembly.GetExecutingAssembly().GetName().Version;
             if (current == null) return null;
 
@@ -298,7 +672,7 @@ internal sealed class AppWindow : IbForm
             using (var reader = new StreamReader(response.GetResponseStream()))
                 json = reader.ReadToEnd();
 
-            var tagMatch = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"([^\"]+)\"", RegexOptions.IgnoreCase);
+            var tagMatch = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"([^\"]+)\"", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             if (!tagMatch.Success) return null;
             var tag = tagMatch.Groups[1].Value.Trim();
             var versionText = tag.StartsWith("v", StringComparison.OrdinalIgnoreCase)
@@ -363,6 +737,7 @@ internal sealed class AppWindow : IbForm
         var path = Path.Combine(Path.GetTempPath(), "IntelByte-Setup-" + safeVersion + ".exe");
         try { if (File.Exists(path)) File.Delete(path); } catch {}
 
+        try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; } catch {}
         using (var client = new WebClient())
         {
             client.Headers[HttpRequestHeader.UserAgent] = "IntelByte-Updater/1.0";
@@ -380,6 +755,11 @@ internal sealed class AppWindow : IbForm
             if (string.IsNullOrEmpty(setupPath) || !File.Exists(setupPath)) throw new FileNotFoundException();
             var root = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
             var safeRoot = (root ?? "").Replace("\"", "");
+            // Notify the SYSTEM guard BEFORE starting the updater so AppWatchdog enters upgrade
+            // grace and never triggers Tamper Protection or relaunches us during file replacement.
+            try { if (_honeypot != null) _honeypot.SuppressGuardWatchdog(60); } catch {}
+            try { NetGuardClient.SendCommand("UPGRADE|120", 1200); } catch {}
+            try { NetGuardClient.SayBye(); } catch {}
             Process.Start(new ProcessStartInfo
             {
                 FileName = setupPath,
@@ -461,11 +841,6 @@ internal sealed class AppWindow : IbForm
     private void AddItem(string kind)
     {
         if (_busy) return;
-        string cmd;
-        if (kind == "email") cmd = "protect-mail";
-        else if (kind == "phone") cmd = "protect-phone";
-        else cmd = "protect-custom";
-
         using (var dlg = new InputPrompt(kind))
         {
             DialogResult result;
@@ -475,11 +850,16 @@ internal sealed class AppWindow : IbForm
             var real = (dlg.Value ?? "").Trim();
             if (real.Length == 0) return;
             var fake = (dlg.Fake ?? "").Trim();
+            var picked = (dlg.Kind ?? kind ?? "email").ToLowerInvariant();
+            string cmd;
+            if (picked == "email") cmd = "protect-mail";
+            else if (picked == "phone") cmd = "protect-phone";
+            else cmd = "protect-custom";
 
             string[] command;
             if (fake.Length > 0)
             {
-                if (kind == "custom") command = new[] { "protect-custom-custom", real, fake };
+                if (picked == "custom") command = new[] { "protect-custom-custom", real, fake };
                 else command = new[] { cmd, "custom", real, fake };
             }
             else
@@ -568,6 +948,8 @@ internal sealed class AppWindow : IbForm
         t.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, sc, new object[] { workdir });
         t.InvokeMember("IconLocation", BindingFlags.SetProperty, null, sc, new object[] { target + ",0" });
         t.InvokeMember("Description", BindingFlags.SetProperty, null, sc, new object[] { desc });
+        if (!string.IsNullOrEmpty(args) && args.IndexOf("--minimized", StringComparison.OrdinalIgnoreCase) >= 0)
+            t.InvokeMember("WindowStyle", BindingFlags.SetProperty, null, sc, new object[] { 7 });
         t.InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
     }
 
@@ -612,8 +994,125 @@ internal sealed class AppWindow : IbForm
         _ui.SetRows(rows);
         _ui.Status = running ? "On" : "Off";
         _ui.Count = rows.Count.ToString();
+        _ui.Connected = running ? LabelsFor(ReadStatusIds("connected")) : new string[0];
         if (!_busy) _ui.Foot = "";
         _ui.Invalidate();
+    }
+
+    private static readonly Dictionary<string, string> AppLabels = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        { "discord", "Discord" }, { "discordptb", "Discord PTB" }, { "discordcanary", "Discord Canary" },
+        { "brave", "Brave" }, { "chrome", "Chrome" }, { "edge", "Edge" }, { "msedge", "Edge" },
+        { "firefox", "Firefox" }, { "opera", "Opera" }, { "operagx", "Opera GX" }, { "vivaldi", "Vivaldi" },
+        { "vscode", "VS Code" }, { "slack", "Slack" }, { "spotify", "Spotify" }, { "signal", "Signal" },
+    };
+
+    private static string StatusPath
+    {
+        get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "intelbyte", "status.json"); }
+    }
+
+    // Shield writes %APPDATA%\intelbyte\status.json with e.g. "connected": ["discord","brave"],
+    // "unprotected": ["chrome"] (browsers open WITHOUT the debug port).
+    private static string[] ReadStatusIds(string key)
+    {
+        try
+        {
+            if (!File.Exists(StatusPath)) return new string[0];
+            var json = File.ReadAllText(StatusPath);
+            var m = Regex.Match(json, "\"" + key + @"""\s*:\s*\[([^\]]*)\]");
+            if (!m.Success) return new string[0];
+            var list = new List<string>();
+            foreach (Match id in Regex.Matches(m.Groups[1].Value, "\"([^\"]+)\""))
+            {
+                if (!list.Contains(id.Groups[1].Value)) list.Add(id.Groups[1].Value);
+                if (list.Count >= 6) break;
+            }
+            return list.ToArray();
+        }
+        catch { return new string[0]; }
+    }
+
+    private static string LabelFor(string id)
+    {
+        string label;
+        if (AppLabels.TryGetValue(id, out label)) return label;
+        return id.Length > 0 ? char.ToUpperInvariant(id[0]) + id.Substring(1) : id;
+    }
+
+    private static string[] LabelsFor(string[] ids)
+    {
+        var list = new List<string>();
+        foreach (var id in ids)
+        {
+            var l = LabelFor(id);
+            if (!list.Contains(l)) list.Add(l);
+            if (list.Count >= 4) break;
+        }
+        return list.ToArray();
+    }
+
+    private void PollStatus()
+    {
+        if (IsDisposed || Disposing) return;
+        var unprot = _running ? ReadStatusIds("unprotected") : new string[0];
+        if (_running) _ui.Connected = LabelsFor(ReadStatusIds("connected"));
+        var labels = new string[unprot.Length];
+        for (var i = 0; i < unprot.Length; i++) labels[i] = LabelFor(unprot[i]);
+        _ui.SetUnprotected(unprot, labels);
+
+        // Tray notification once per newly unprotected browser
+        var fresh = new List<string>();
+        foreach (var id in unprot) if (_notifiedUnprot.Add(id)) fresh.Add(id);
+        var gone = new List<string>();
+        foreach (var id in _notifiedUnprot) if (Array.IndexOf(unprot, id) < 0) gone.Add(id);
+        foreach (var id in gone) _notifiedUnprot.Remove(id);
+        if (fresh.Count > 0 && _tray != null && !QuietTest.IsActive())
+        {
+            var names = LabelsFor(fresh.ToArray());
+            var who = string.Join(" and ", names);
+            _balloonReopenIds = unprot;
+            try
+            {
+                _tray.ShowBalloonTip(6000, who + " is not protected",
+                    who + " was opened without IntelByte, so your info is NOT hidden there. Click to reopen it protected (tabs are restored).",
+                    ToolTipIcon.Warning);
+            }
+            catch {}
+        }
+
+        // Keep all-users browser shortcuts wired (needs the elevated Admin Guard)
+        if (_running && !_wiring && (_lastWireTick == 0 || unchecked(Environment.TickCount - _lastWireTick) > 60000 || fresh.Count > 0))
+        {
+            _lastWireTick = Environment.TickCount;
+            _wiring = true;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    if (!NetGuardClient.IsGuardUsable()) return;
+                    var cfgPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "intelbyte", "config.json");
+                    if (File.Exists(cfgPath)) ShortcutWiring.WireAllViaGuard(File.ReadAllText(cfgPath));
+                }
+                catch {}
+                finally { _wiring = false; }
+            });
+        }
+    }
+
+    private void ReopenProtected(string[] ids)
+    {
+        if (ids == null || ids.Length == 0) return;
+        var cmds = new string[ids.Length][];
+        for (var i = 0; i < ids.Length; i++) cmds[i] = new[] { "relaunch", ids[i] };
+        _ui.Foot = "Reopening " + string.Join(" and ", LabelsFor(ids)) + " with protection…";
+        _ui.Invalidate();
+        RunBg(cmds, delegate
+        {
+            _ui.Foot = "";
+            PollStatus();
+            RefreshAsync(false);
+        });
     }
 
     private static bool IsShieldUp(string status)

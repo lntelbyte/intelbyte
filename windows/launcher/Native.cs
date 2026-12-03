@@ -67,9 +67,7 @@ internal static class DwmChrome
     private const int DwmwaUseImmersiveDarkMode = 20;
     private const int DwmwaWindowCornerPreference = 33;
     private const int DwmwaBorderColor = 34;
-    private const int DwmwaCaptionColor = 35;
-    private const int DwmwaTextColor = 36;
-    private const int DwmwcpDoNotRound = 1;
+    private const int DwmwcpRound = 2;
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
@@ -90,6 +88,26 @@ internal static class DwmChrome
         form.Shown += delegate { ApplyHandle(form); };
     }
 
+    private static int _nativeRoundState; // 0 = unknown, 1 = yes, -1 = no
+
+    public static bool HasNativeRounding(Form form)
+    {
+        if (_nativeRoundState != 0) return _nativeRoundState == 1;
+        if (form == null || form.IsDisposed || !form.IsHandleCreated) return false;
+        try
+        {
+            var round = DwmwcpRound;
+            var ok = DwmSetWindowAttribute(form.Handle, DwmwaWindowCornerPreference, ref round, 4) == 0;
+            _nativeRoundState = ok ? 1 : -1;
+            return ok;
+        }
+        catch
+        {
+            _nativeRoundState = -1;
+            return false;
+        }
+    }
+
     private static void ApplyHandle(Form form)
     {
         if (form == null || form.IsDisposed || !form.IsHandleCreated) return;
@@ -99,14 +117,16 @@ internal static class DwmChrome
             var dark = 1;
             DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode, ref dark, 4);
             DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkModeBefore20H1, ref dark, 4);
-            var round = DwmwcpDoNotRound;
-            var caption = ColorTranslator.ToWin32(AppTheme.Bg);
-            var border = ColorTranslator.ToWin32(AppTheme.Bg);
-            var text = ColorTranslator.ToWin32(Color.White);
-            DwmSetWindowAttribute(hwnd, DwmwaWindowCornerPreference, ref round, 4);
-            DwmSetWindowAttribute(hwnd, DwmwaCaptionColor, ref caption, 4);
-            DwmSetWindowAttribute(hwnd, DwmwaBorderColor, ref border, 4);
-            DwmSetWindowAttribute(hwnd, DwmwaTextColor, ref text, 4);
+            if (HasNativeRounding(form))
+            {
+                var round = DwmwcpRound;
+                var border = ColorTranslator.ToWin32(Color.FromArgb(46, 46, 54));
+                DwmSetWindowAttribute(hwnd, DwmwaWindowCornerPreference, ref round, 4);
+                DwmSetWindowAttribute(hwnd, DwmwaBorderColor, ref border, 4);
+            }
+            // Never set DWMWA_CAPTION_COLOR or DWMWA_NCRENDERING_POLICY on borderless glass windows:
+            // DWMWA_CAPTION_COLOR paints a solid black strip across the top on Windows 11, and
+            // DWMWA_NCRENDERING_POLICY breaks SetWindowRgn rounded corners & DWM blur on Windows 10.
         }
         catch {}
     }
@@ -114,61 +134,54 @@ internal static class DwmChrome
 
 internal class IbForm : Form
 {
+    private const int WmEraseBkgnd = 0x0014;
+
     public IbForm()
     {
         AutoScaleMode = AutoScaleMode.None;
         FormBorderStyle = FormBorderStyle.None;
         MaximizeBox = false;
-        BackColor = AppTheme.Bg;
+        BackColor = Color.Black;
         ForeColor = Color.White;
-        DoubleBuffered = true;
-        SetStyle(ControlStyles.ResizeRedraw, true);
+        DoubleBuffered = false;
+        SetStyle(
+            ControlStyles.AllPaintingInWmPaint
+            | ControlStyles.UserPaint
+            | ControlStyles.ResizeRedraw,
+            true);
         DwmChrome.Apply(this);
         HandleCreated += delegate { ApplyGlassAndCorners(); };
         SizeChanged += delegate { ClipCorners(); };
-        Shown += delegate
-        {
-            ApplyGlassAndCorners();
-            ReclipLater(80);
-            ReclipLater(250);
-        };
-        Opacity = 1f;
-        FormClosing += OnIbClosing;
-    }
-
-    private readonly List<Timer> _reclip = new List<Timer>();
-
-    private void OnIbClosing(object sender, FormClosingEventArgs e)
-    {
-        foreach (var t in _reclip.ToArray())
-        {
-            try { t.Stop(); t.Dispose(); } catch {}
-        }
-        _reclip.Clear();
-    }
-
-    private void ReclipLater(int ms)
-    {
-        var later = new Timer { Interval = ms };
-        _reclip.Add(later);
-        later.Tick += delegate
-        {
-            later.Stop();
-            later.Dispose();
-            _reclip.Remove(later);
-            ApplyGlassAndCorners();
-        };
-        later.Start();
+        Shown += delegate { ApplyGlassAndCorners(); };
+        VisibleChanged += delegate { if (Visible) ApplyGlassAndCorners(); };
     }
 
     private bool _applying;
+    private bool _glassApplied;
+    private int _clippedW;
+    private int _clippedH;
+
     private void ApplyGlassAndCorners()
     {
         if (_applying || IsDisposed || Disposing || !IsHandleCreated || !Visible) return;
         _applying = true;
         try
         {
-            NativeMethods.ClipRoundWindow(this);
+            if (!_glassApplied)
+            {
+                DwmGlass.Apply(this);
+                _glassApplied = true;
+            }
+            if (DwmChrome.HasNativeRounding(this))
+            {
+                if (Region != null) Region = null;
+            }
+            else if (_clippedW != Width || _clippedH != Height)
+            {
+                _clippedW = Width;
+                _clippedH = Height;
+                NativeMethods.ClipRoundWindow(this);
+            }
         }
         catch {}
         finally { _applying = false; }
@@ -177,10 +190,22 @@ internal class IbForm : Form
     private void ClipCorners()
     {
         if (_applying || IsDisposed || Disposing || !IsHandleCreated || !Visible) return;
-        _applying = true;
+        if (DwmChrome.HasNativeRounding(this)) return;
+        if (_clippedW == Width && _clippedH == Height) return;
+        _clippedW = Width;
+        _clippedH = Height;
         try { NativeMethods.ClipRoundWindow(this); }
         catch {}
-        finally { _applying = false; }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WmEraseBkgnd)
+        {
+            m.Result = (IntPtr)1;
+            return;
+        }
+        base.WndProc(ref m);
     }
 
     protected override void OnPaintBackground(PaintEventArgs e)
@@ -190,9 +215,19 @@ internal class IbForm : Form
 
 internal static class DwmGlass
 {
+    private const int DwmwaSystemBackdropType = 38;
+    private const int DwmsbtTransientWindow = 3; // Win11 native Acrylic
     private const int WcaAccentPolicy = 19;
     private const int AccentBlurBehind = 3;
-    private const int AccentAcrylic = 4;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Margins
+    {
+        public int Left;
+        public int Right;
+        public int Top;
+        public int Bottom;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct AccentPolicy
@@ -211,20 +246,49 @@ internal static class DwmGlass
         public int SizeOfData;
     }
 
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref Margins pMarInset);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
     [DllImport("user32.dll")]
     private static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref WinCompAttrData data);
 
     public static void Apply(Form form)
     {
         if (form == null || form.IsDisposed || !form.IsHandleCreated) return;
-        var color = unchecked((int)0xB8141418);
-        if (!SetAccent(form.Handle, AccentAcrylic, color))
-            SetAccent(form.Handle, AccentBlurBehind, color);
+        try
+        {
+            var dark = 1;
+            DwmSetWindowAttribute(form.Handle, 20, ref dark, 4);
+            DwmSetWindowAttribute(form.Handle, 19, ref dark, 4);
+        }
+        catch {}
+
+        try
+        {
+            var m = new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+            DwmExtendFrameIntoClientArea(form.Handle, ref m);
+        }
+        catch {}
+
+        try
+        {
+            var backdrop = DwmsbtTransientWindow;
+            if (DwmSetWindowAttribute(form.Handle, DwmwaSystemBackdropType, ref backdrop, 4) == 0)
+                return;
+        }
+        catch {}
+
+        // On Windows 10, ACCENT_ENABLE_BLURBEHIND (3) composites cleanly with 32-bit DIB alpha
+        // both while idle and while dragging (unlike AccentAcrylic=4 + SetWindowRgn).
+        SetAccent(form.Handle, AccentBlurBehind, 0);
     }
 
     private static bool SetAccent(IntPtr hwnd, int state, int color)
     {
-        var accent = new AccentPolicy { State = state, Flags = 2, GradientColor = color };
+        var accent = new AccentPolicy { State = state, Flags = 0, GradientColor = color };
         var size = Marshal.SizeOf(accent);
         var ptr = Marshal.AllocHGlobal(size);
         try

@@ -21,7 +21,7 @@ const DEFAULTS = {
   discordSplitTunnel: 'auto',
   autoRelaunch: true,
 
-  scrubAddressBar: false,
+  scrubAddressBar: true,
   emails: [],
   phones: [],
   customs: [],
@@ -42,6 +42,7 @@ export function load() {
     return {
       ...DEFAULTS,
       ...data,
+      scrubAddressBar: data.scrubAddressBarV2 !== false,
       emails: Array.isArray(data.emails) ? data.emails : [],
       phones: Array.isArray(data.phones) ? data.phones : [],
       customs: Array.isArray(data.customs) ? data.customs : [],

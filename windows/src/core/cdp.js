@@ -32,9 +32,10 @@ export async function waitForEndpoint(port, timeoutMs = 25000) {
   return false;
 }
 
-export async function startInjector(port, source, onAttach) {
+export async function startInjector(port, source, onAttach, opts = {}) {
   const clients = new Map();
   const seen = new Set();
+  const allowReload = !!opts.allowReload;
   let stopped = false;
   let scanning = false;
   let currentSource = source;
@@ -92,8 +93,9 @@ export async function startInjector(port, source, onAttach) {
     await sleep(700);
     if (stopped || (await agentAlive(client))) return;
     await evalNow(client);
-    await sleep(500);
+    await sleep(600);
     if (stopped || (await agentAlive(client))) return;
+    if (!allowReload || /discord\.com|discordapp\.com/i.test(url)) return;
     try {
       await client.Page.reload({ ignoreCache: false });
     } catch {}
@@ -231,7 +233,7 @@ export async function startInjector(port, source, onAttach) {
   }
 
   await scan();
-  const interval = setInterval(scan, 2000);
+  const interval = setInterval(scan, 600);
 
   return {
     count: () => seen.size,

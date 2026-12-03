@@ -1,5 +1,6 @@
 import {
   setupApps,
+  ensureLaunchWiring,
   unwireShortcuts,
   runApp,
   runAppArgv,
@@ -8,8 +9,11 @@ import {
   killApp,
   relaunchApp,
   relaunchUnprotectedApps,
+  listUnprotectedBrowsers,
+  browserLaunchInfo,
+  reopenBrowserWithPort,
 } from './windows/apps.js';
-import { scrubChromium, isBrowserRunning, installedChromiumBrowsers } from './windows/chromium.js';
+import { scrubChromium, browserNeedsScrub, isBrowserRunning, installedChromiumBrowsers } from './windows/chromium.js';
 import * as firefox from './windows/firefox.js';
 
 if (process.platform !== 'win32') {
@@ -22,6 +26,7 @@ if (process.platform !== 'win32') {
 
 export default {
   setupApps,
+  ensureLaunchWiring,
   unwire(registry) {
     return { overrides: unwireShortcuts(registry), shims: [] };
   },
@@ -32,8 +37,12 @@ export default {
   killApp,
   relaunchApp,
   relaunchUnprotectedApps,
+  listUnprotectedBrowsers,
+  browserLaunchInfo,
+  reopenBrowserWithPort,
   installedChromiumBrowsers,
   isBrowserRunning,
   scrubChromium,
+  browserNeedsScrub,
   firefox,
 };

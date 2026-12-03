@@ -133,7 +133,7 @@ export async function startBidiInjector(port, source, onAttach) {
   }
 
   await sweep();
-  const interval = setInterval(sweep, 2000);
+  const interval = setInterval(sweep, 600);
 
   return {
     count: () => seen.size,

@@ -13,3 +13,10 @@ status.json
 shield.log
 paused.flag
 
+
+# test lab: build output, staged builds, internal run notes, machine-specific sandbox config
+windows/tools/stealer-sim/out/
+windows/tools/stealer-sim/staged/
+windows/tools/stealer-sim/reports/*
+!windows/tools/stealer-sim/reports/real-samples-summary-en.md
+windows/tools/stealer-sim/*.wsb

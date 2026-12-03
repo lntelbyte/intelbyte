@@ -34,7 +34,7 @@ import {
 import { spawn } from 'child_process';
 import { join } from 'path';
 
-const VERSION = '0.3.19';
+const VERSION = '0.3.24';
 const TRAY_SCRIPT = trayScript();
 
 const CMD = { emails: 'protect-mail', phones: 'protect-phone', customs: 'protect-custom' };
@@ -350,8 +350,19 @@ async function cmdSetup() {
   ok(c.bold('Setup done.') + ' Run it in the background: ' + c.cyan('intelbyte install'));
 }
 
-async function cmdRelaunchApps() {
+async function cmdRelaunchApps(args = []) {
   const cfg = load();
+  const one = args && args[0];
+  if (one) {
+    if (!(cfg.apps || {})[one]) {
+      err(`Unknown app: ${one}`);
+      process.exitCode = 1;
+      return;
+    }
+    if (await platform.relaunchApp(one, { restoreSession: true })) ok(`${cfg.apps[one].label} reopened with protection.`);
+    else { err(`Could not reopen ${one}.`); process.exitCode = 1; }
+    return;
+  }
   if (!Object.keys(cfg.apps || {}).length) {
     warn('No apps wired yet — run ' + c.cyan('intelbyte setup') + ' first.');
     return;
@@ -537,7 +548,7 @@ export async function run(argv) {
       break;
     case 'relaunch-apps':
     case 'relaunch':
-      await cmdRelaunchApps();
+      await cmdRelaunchApps(args);
       break;
     case 'unsetup':
       cmdUnsetup();

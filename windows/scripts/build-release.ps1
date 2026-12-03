@@ -1,4 +1,4 @@
-# Build IntelByte Windows portable release (IntelByte.exe + bundled Node).
+﻿# Build IntelByte Windows portable release (IntelByte.exe + bundled Node).
 # Run from the windows/ folder:  powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1
 
 $ErrorActionPreference = 'Stop'
@@ -59,7 +59,11 @@ if (-not (Test-Path $Csc)) {
 }
 $LauncherIco = Join-Path $WindowsRoot 'launcher\intelbyte.ico'
 $LauncherPng = Join-Path $WindowsRoot 'launcher\intelbyte-logo.png'
+$LauncherMark = Join-Path $WindowsRoot 'launcher\intelbyte-logo-source.png'
 $LauncherFont = Join-Path $WindowsRoot 'launcher\SpecialElite-Regular.ttf'
+$InterReg = Join-Path $WindowsRoot 'launcher\Inter-Regular.ttf'
+$InterMed = Join-Path $WindowsRoot 'launcher\Inter-Medium.ttf'
+$InterSb  = Join-Path $WindowsRoot 'launcher\Inter-SemiBold.ttf'
 $LauncherManifest = Join-Path $WindowsRoot 'launcher\intelbyte.manifest'
 $LauncherSrc = @(Get-ChildItem (Join-Path $WindowsRoot 'launcher\*.cs') | ForEach-Object { $_.FullName })
 & $Csc /nologo /optimize /target:winexe /platform:anycpu /out:$ExePath `
@@ -67,11 +71,16 @@ $LauncherSrc = @(Get-ChildItem (Join-Path $WindowsRoot 'launcher\*.cs') | ForEac
   /reference:System.Drawing.dll `
   /reference:System.Windows.Forms.dll `
   /reference:System.Core.dll `
+  /reference:System.Management.dll `
   "/win32icon:$LauncherIco" `
   "/win32manifest:$LauncherManifest" `
   "/resource:$LauncherIco,intelbyte.ico" `
   "/resource:$LauncherPng,intelbyte-logo.png" `
+  "/resource:$LauncherMark,intelbyte-mark.png" `
   "/resource:$LauncherFont,SpecialElite-Regular.ttf" `
+  "/resource:$InterReg,Inter-Regular.ttf" `
+  "/resource:$InterMed,Inter-Medium.ttf" `
+  "/resource:$InterSb,Inter-SemiBold.ttf" `
   $LauncherSrc
 if ($LASTEXITCODE -ne 0) { throw 'Failed to compile IntelByte.exe' }
 

@@ -117,6 +117,7 @@ export async function runBackgroundWorker() {
   const cfg = load();
   const { runShield } = await import('./shield.js');
   const platform = (await import('./platform/index.js')).default;
+  try { platform.ensureLaunchWiring(); } catch {}
   let last = { type: 'starting' };
   let lastWrite = 0;
   const snapshot = (extra) => {
@@ -143,8 +144,11 @@ export async function runBackgroundWorker() {
         snapshot();
       } else if (ev.type === 'tick' || ev.type === 'active' || ev.type === 'paused') {
 
-        if (Date.now() - lastWrite > 3000) {
+        const unprot = Array.isArray(ev.unprotected) ? ev.unprotected : null;
+        const unprotChanged = unprot && JSON.stringify(unprot) !== JSON.stringify(last.unprotected || []);
+        if (unprotChanged || Date.now() - lastWrite > 3000) {
           if (ev.connected) last = { ...last, connected: ev.connected };
+          if (unprot) last = { ...last, unprotected: unprot };
           snapshot({ heartbeat: ev.type });
         }
       }
