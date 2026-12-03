@@ -94,6 +94,20 @@ internal sealed class GlassView : Control
         }
     }
 
+    private bool _maskIps;
+    public bool MaskIps
+    {
+        get { return _maskIps; }
+        set
+        {
+            if (_maskIps == value) return;
+            _maskIps = value;
+            if (!IsHandleCreated || !Visible) _swMaskIps = value ? 1f : 0f;
+            EnsureAnim();
+            Invalidate();
+        }
+    }
+
     public bool Busy;
     public bool Loading;
     public string LoadText = "Connecting";
@@ -190,6 +204,10 @@ internal sealed class GlassView : Control
     public event EventHandler TestTrapClick;
     public event EventHandler RestoreNetClick;
     public event Action<string[]> ReopenClick;
+    public event EventHandler LanguageChanged;
+    public event EventHandler MaskIpsClick;
+    public event EventHandler WhitelistClick;
+    public event EventHandler BulkAddClick;
 
     // ---- Palette (opaque, so the desktop never bleeds through) -------------
     // Frosted glass: translucent layers over the DWM blur (the airy original look)
@@ -235,15 +253,19 @@ internal sealed class GlassView : Control
     private Rectangle[] _tiles = new Rectangle[3];
     private Rectangle[] _railBtns = new Rectangle[5];
     private Rectangle _rBar, _rList, _rFoot;
-    private Rectangle[] _nav = new Rectangle[3];
+    private Rectangle[] _nav = new Rectangle[4];
     private Rectangle _rTrapGroup, _rTrapRow1, _rTrapSw1, _rTrapRow2, _rTrapSw2, _rTrapRow3, _rTrapSw3;
     private Rectangle _rTrapBtnGuard, _rTrapBtnTest, _rTrapBtnRestore, _rTrapFoot;
-    private Rectangle _rSettingsGroup, _rStart, _rProof, _rStartSw, _rProofSw;
+    private Rectangle _rSettingsGroup, _rStart, _rProof, _rMaskIps, _rWhitelist, _rWhitelistBtn, _rStartSw, _rProofSw, _rMaskIpsSw;
+    private Rectangle _rAppearGroup, _rTheme, _rOpacity, _rOpacityTrack, _rLang;
+    private readonly Rectangle[] _rThemeBtns = new Rectangle[8];
+    private readonly Rectangle[] _rLangBtns = new Rectangle[4];
+    private bool _opacityDragging;
     private Rectangle _rInfoCard, _rSite, _rDisc;
 
-    private readonly string[] _navKinds = { "email", "phone", "custom" };
-    private readonly string[] _navLabels = { "Email", "Phone", "Custom" };
-    private readonly string[] _railLabels = { "Shield", "Masks", "Guard", "About", "Settings" };
+    private readonly string[] _navKinds = { "email", "phone", "custom", "bulk" };
+    private string[] _navLabels = { "Email", "Phone", "Custom", "Bulk" };
+    private string[] _railLabels = { "Shield", "Masks", "Guard", "About", "Settings" };
 
     private readonly Font _fBrand;
     private readonly Font _fTitle;
@@ -269,6 +291,7 @@ internal sealed class GlassView : Control
     private float _swStrict;
     private float _swStart;
     private float _swProof;
+    private float _swMaskIps;
     private float _pulsePhase;
     private float _heroHover;
     private float _heroPress;
@@ -300,12 +323,13 @@ internal sealed class GlassView : Control
         _animTimer = new System.Windows.Forms.Timer { Interval = 16 };
         _animTimer.Tick += OnAnimTick;
 
-        _search = new GlassField("Type an email, phone or text…")
+        _search = new GlassField(I18n.T("masks.placeholder"))
         {
             ShowPlus = true,
             OuterBg = CBgOn,
         };
         Controls.Add(_search);
+        RefreshLocale();
         _search.PlusClick += delegate { if (AddClick != null && !Busy) AddClick(this, EventArgs.Empty); };
         _search.Box.GotFocus += delegate { Invalidate(); };
         _search.Box.LostFocus += delegate { Invalidate(); };
@@ -407,6 +431,7 @@ internal sealed class GlassView : Control
         if (Math.Abs(_swStrict - (_strictMode ? 1f : 0f)) > 0.004f) return true;
         if (Math.Abs(_swStart - (_startup ? 1f : 0f)) > 0.004f) return true;
         if (Math.Abs(_swProof - (_streamProof ? 1f : 0f)) > 0.004f) return true;
+        if (Math.Abs(_swMaskIps - (_maskIps ? 1f : 0f)) > 0.004f) return true;
         var heroHotTarget = (_tab == 0 && _hot == 6) ? 1f : 0f;
         var heroPressTarget = _heroPressed ? 1f : 0f;
         var heroOnTarget = _big == "ON" ? 1f : 0f;
@@ -486,6 +511,7 @@ internal sealed class GlassView : Control
         if (UiAnim.StepToward(ref _swStrict, _strictMode ? 1f : 0f, 18f, dt, 0.004f)) dirty = true;
         if (UiAnim.StepToward(ref _swStart, _startup ? 1f : 0f, 18f, dt, 0.004f)) dirty = true;
         if (UiAnim.StepToward(ref _swProof, _streamProof ? 1f : 0f, 18f, dt, 0.004f)) dirty = true;
+        if (UiAnim.StepToward(ref _swMaskIps, _maskIps ? 1f : 0f, 18f, dt, 0.004f)) dirty = true;
 
         var heroHotTarget = (_tab == 0 && _hot == 6) ? 1f : 0f;
         var heroPressTarget = _heroPressed ? 1f : 0f;
@@ -688,11 +714,52 @@ internal sealed class GlassView : Control
         _rTrapFoot = new Rectangle(cx0, Height - 34, cw, 22);
 
         // ---- Tab 4: Settings ----------------------------------------------
-        _rSettingsGroup = new Rectangle(cx0, ContentTop, cw, 2 * 64);
-        _rStart = new Rectangle(cx0, _rSettingsGroup.Y, cw, 64);
-        _rProof = new Rectangle(cx0, _rStart.Bottom, cw, 64);
+        var sRow = 48;
+        _rSettingsGroup = new Rectangle(cx0, ContentTop - 6, cw, 4 * sRow);
+        _rStart = new Rectangle(cx0, _rSettingsGroup.Y, cw, sRow);
+        _rProof = new Rectangle(cx0, _rStart.Bottom, cw, sRow);
+        _rMaskIps = new Rectangle(cx0, _rProof.Bottom, cw, sRow);
+        _rWhitelist = new Rectangle(cx0, _rMaskIps.Bottom, cw, sRow);
         _rStartSw = SwitchIn(_rStart);
         _rProofSw = SwitchIn(_rProof);
+        _rMaskIpsSw = SwitchIn(_rMaskIps);
+        _rWhitelistBtn = new Rectangle(_rWhitelist.Right - Inset - 96, _rWhitelist.Y + (_rWhitelist.Height - 28) / 2, 96, 28);
+
+        var tRow = 114;
+        var oRow = 54;
+        var lRow = 56;
+        _rAppearGroup = new Rectangle(cx0, _rSettingsGroup.Bottom + 12, cw, tRow + oRow + lRow);
+        _rTheme = new Rectangle(cx0, _rAppearGroup.Y, cw, tRow);
+        _rOpacity = new Rectangle(cx0, _rTheme.Bottom, cw, oRow);
+        _rLang = new Rectangle(cx0, _rOpacity.Bottom, cw, lRow);
+
+        // Modern 2x4 grid of glass theme cards
+        var tGapX = 8;
+        var tGapY = 8;
+        var tCardH = 30;
+        var tInnerW = cw - Inset * 2;
+        var tCardW = (tInnerW - tGapX * 3) / 4;
+        var tStartX = _rTheme.X + Inset;
+        var tStartY = _rTheme.Y + 42;
+        for (var i = 0; i < 8; i++)
+        {
+            var col = i % 4;
+            var row = i / 4;
+            _rThemeBtns[i] = new Rectangle(tStartX + col * (tCardW + tGapX), tStartY + row * (tCardH + tGapY), tCardW, tCardH);
+        }
+
+        var trackW = 210;
+        var trackH = 24;
+        _rOpacityTrack = new Rectangle(_rOpacity.Right - Inset - trackW - 44, _rOpacity.Y + (_rOpacity.Height - trackH) / 2, trackW, trackH);
+
+        var langGap = 6;
+        var langH = 28;
+        var langY = _rLang.Y + (_rLang.Height - langH) / 2;
+        var langW = 72;
+        var langTotalW = langW * 4 + langGap * 3;
+        var langX = _rLang.Right - Inset - langTotalW;
+        for (var i = 0; i < 4; i++)
+            _rLangBtns[i] = new Rectangle(langX + i * (langW + langGap), langY, langW, langH);
 
         // ---- Tab 3: About -------------------------------------------------
         var iw = Math.Min(380, cw);
@@ -790,23 +857,52 @@ internal sealed class GlassView : Control
 
     private void DrawBackground(Graphics g, bool on, bool roundedBorder)
     {
-        var bg = on ? CBgOn : CBgOff;
-        _search.OuterBg = bg;
-        using (var b = new SolidBrush(bg))
-            g.FillRectangle(b, _card);
+        var bgTop = ThemePrefs.WindowTint(on);
+        var bgBot = ThemePrefs.WindowBottomTint(on);
+        _search.OuterBg = bgTop;
+
+        if (_card.Width > 2 && _card.Height > 2)
+        {
+            using (var grad = new LinearGradientBrush(_card, bgTop, bgBot, LinearGradientMode.Vertical))
+                g.FillRectangle(grad, _card);
+        }
+        else
+        {
+            using (var b = new SolidBrush(bgTop))
+                g.FillRectangle(b, _card);
+        }
+
+        // Full-window ambient theme glow for colored themes
+        if (ThemePrefs.ThemeIndex > 0 && _card.Width > 20 && _card.Height > 20)
+        {
+            var ac = ThemePrefs.AccentColor;
+            using (var gp = new GraphicsPath())
+            {
+                gp.AddEllipse(_card.Width * 0.15f, -_card.Height * 0.35f, _card.Width * 0.95f, _card.Height * 0.95f);
+                using (var pgb = new PathGradientBrush(gp))
+                {
+                    pgb.CenterPoint = new PointF(_card.Width * 0.6f, 0f);
+                    pgb.CenterColor = Color.FromArgb(on ? 44 : 28, ac.R, ac.G, ac.B);
+                    pgb.SurroundColors = new Color[] { Color.FromArgb(0, ac.R, ac.G, ac.B) };
+                    g.FillPath(pgb, gp);
+                }
+            }
+        }
 
         // Sidebar with subtle frosted depth gradient and crisp glass edge
+        var railA1 = Math.Min(110, 44 + ThemePrefs.OpacityPercent / 2);
+        var railA2 = Math.Min(85, 28 + ThemePrefs.OpacityPercent / 3);
         if (_rail.Width > 2 && _rail.Height > 2)
         {
-            using (var rb = new LinearGradientBrush(_rail, Color.FromArgb(56, 0, 0, 0), Color.FromArgb(38, 0, 0, 0), LinearGradientMode.Horizontal))
+            using (var rb = new LinearGradientBrush(_rail, Color.FromArgb(railA1, 0, 0, 0), Color.FromArgb(railA2, 0, 0, 0), LinearGradientMode.Horizontal))
                 g.FillRectangle(rb, _rail);
         }
         else
         {
-            using (var b = new SolidBrush(CRail))
+            using (var b = new SolidBrush(Color.FromArgb(railA1, 0, 0, 0)))
                 g.FillRectangle(b, _rail);
         }
-        using (var pen = new Pen(CLine, 1f))
+        using (var pen = new Pen(ThemePrefs.BorderTint(26), 1f))
             g.DrawLine(pen, _rail.Right - 1, 0, _rail.Right - 1, Height);
         using (var hi = new Pen(Color.FromArgb(8, 255, 255, 255), 1f))
             g.DrawLine(hi, _rail.Right, 1, _rail.Right, Math.Max(1, Height - 2));
@@ -818,7 +914,7 @@ internal sealed class GlassView : Control
         if (roundedBorder)
         {
             var rim = new Rectangle(0, 0, Math.Max(0, Width - 1), Math.Max(0, Height - 1));
-            using (var pen = new Pen(Color.FromArgb(30, 255, 255, 255), 1f))
+            using (var pen = new Pen(ThemePrefs.BorderTint(40), 1f))
             using (var rp = UiShapes.RoundedRect(rim, NativeMethods.WindowRadius - 1))
                 g.DrawPath(pen, rp);
         }
@@ -900,17 +996,18 @@ internal sealed class GlassView : Control
         {
             var ry = (int)Math.Round(_railAnimInit ? _railAnimY : activeBtn.Y);
             var pill = new Rectangle(activeBtn.X, ry, activeBtn.Width, activeBtn.Height);
+            var ac = ThemePrefs.AccentColor;
             using (var bp = UiShapes.RoundedRect(pill, 12))
-            using (var bb = new SolidBrush(Color.FromArgb(24, 255, 255, 255)))
+            using (var bb = new SolidBrush(ThemePrefs.ThemeIndex == 0 ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(36, ac.R, ac.G, ac.B)))
                 g.FillPath(bb, bp);
             GlassPaint.DrawTopSpecular(g, pill, 12, 30);
             using (var bp = UiShapes.RoundedRect(new Rectangle(pill.X, pill.Y, pill.Width - 1, pill.Height - 1), 12))
-            using (var pen = new Pen(Color.FromArgb(28, 255, 255, 255), 1f))
+            using (var pen = new Pen(ThemePrefs.BorderTint(46), 1f))
                 g.DrawPath(pen, bp);
 
-            using (var gb = new SolidBrush(Color.FromArgb(22, 255, 255, 255)))
+            using (var gb = new SolidBrush(Color.FromArgb(40, ac.R, ac.G, ac.B)))
                 g.FillRectangle(gb, 2, ry + 13, 3, activeBtn.Height - 26);
-            using (var ab = new SolidBrush(CText))
+            using (var ab = new SolidBrush(ac))
             using (var ap = UiShapes.RoundedRect(new Rectangle(0, ry + 14, 3, activeBtn.Height - 28), 1))
                 g.FillPath(ab, ap);
         }
@@ -1033,11 +1130,11 @@ internal sealed class GlassView : Control
     private void FillGroup(Graphics g, Rectangle r, int radius)
     {
         using (var p = UiShapes.RoundedRect(r, radius))
-        using (var b = new SolidBrush(CGroup))
+        using (var b = new SolidBrush(ThemePrefs.GroupFill(false)))
             g.FillPath(b, p);
         GlassPaint.DrawTopSpecular(g, r, radius, 26);
         using (var p = UiShapes.RoundedRect(new Rectangle(r.X, r.Y, r.Width - 1, r.Height - 1), radius))
-        using (var pen = new Pen(CEdge, 1f))
+        using (var pen = new Pen(ThemePrefs.BorderTint(34), 1f))
             g.DrawPath(pen, p);
     }
 
@@ -1105,11 +1202,12 @@ internal sealed class GlassView : Control
                         pgb.CenterPoint = new PointF(cx, drawCy);
                         var cb = new ColorBlend(3);
                         cb.Positions = new float[] { 0f, 0.48f, 1f };
+                        var hac = ThemePrefs.AccentColor;
                         cb.Colors = new Color[]
                         {
-                            Color.FromArgb(0, 244, 244, 250),
-                            Color.FromArgb((int)(centerAlpha * 0.36f), 244, 244, 250),
-                            Color.FromArgb(centerAlpha, 244, 244, 250),
+                            Color.FromArgb(0, hac.R, hac.G, hac.B),
+                            Color.FromArgb((int)(centerAlpha * 0.42f), hac.R, hac.G, hac.B),
+                            Color.FromArgb(Math.Min(85, centerAlpha + (ThemePrefs.ThemeIndex > 0 ? 18 : 0)), hac.R, hac.G, hac.B),
                         };
                         pgb.InterpolationColors = cb;
                         g.FillPath(pgb, hp);
@@ -1176,17 +1274,17 @@ internal sealed class GlassView : Control
         }
 
         // Status text
-        var title = Loading ? (LoadText ?? "Connecting") : (on ? (HasUnprotected ? "Partly protected" : "Protected") : "Protection is off");
+        var title = Loading ? (LoadText ?? I18n.T("shield.connecting")) : (on ? (HasUnprotected ? I18n.T("shield.partly") : I18n.T("shield.protected")) : I18n.T("shield.is_off"));
         PaintUtil.DrawText(g, title, _fHeroStatus,
             new Rectangle(_canvas.X, _rHero.Bottom + 14, _canvas.Width, 30),
             CText, StringAlignment.Center, StringAlignment.Center, false);
 
         string sub;
-        if (Loading) sub = "One moment…";
+        if (Loading) sub = I18n.T("shield.one_moment");
         else if (!string.IsNullOrEmpty(Foot)) sub = Foot;
-        else if (on && HasUnprotected) sub = JoinLabels(_unprotLabels) + " is not masked until it is reopened with protection";
-        else if (on) sub = "Your email, phone and names are hidden on stream and screen share";
-        else sub = "Click the logo to start hiding your info";
+        else if (on && HasUnprotected) sub = JoinLabels(_unprotLabels) + I18n.T("shield.not_masked_until");
+        else if (on) sub = I18n.T("shield.hiding_desc");
+        else sub = I18n.T("shield.click_logo");
         PaintUtil.DrawText(g, sub, _fMeta,
             new Rectangle(_canvas.X + 24, _rHero.Bottom + 44, _canvas.Width - 48, 18),
             CText2, StringAlignment.Center, StringAlignment.Center, false);
@@ -1195,18 +1293,18 @@ internal sealed class GlassView : Control
         if (!Loading && on) DrawAppChips(g, _rHero.Bottom + 72);
 
         // Summary tiles
-        var trapVal = NetworkKilled ? "Internet cut" : (TrapEnabled ? "Armed" : "Off");
+        var trapVal = NetworkKilled ? I18n.T("shield.internet_cut") : (TrapEnabled ? I18n.T("shield.armed") : I18n.T("shield.off_short"));
         var trapCol = NetworkKilled ? CRed : (TrapEnabled ? CGreen : CText2);
-        DrawTile(g, _tiles[0], 0, "Hidden items", Count ?? "0", CText, _hot == 3);
-        DrawTile(g, _tiles[1], 1, "Stealer Guard", trapVal, trapCol, _hot == 41);
-        DrawTile(g, _tiles[2], 2, "Stream proof", StreamProof ? "On" : "Off", StreamProof ? CGreen : CText2, _hot == 42);
+        DrawTile(g, _tiles[0], 0, I18n.T("shield.hidden_items"), Count ?? "0", CText, _hot == 3);
+        DrawTile(g, _tiles[1], 1, I18n.T("shield.stealer_guard"), trapVal, trapCol, _hot == 41);
+        DrawTile(g, _tiles[2], 2, I18n.T("shield.stream_proof"), StreamProof ? I18n.T("shield.on_short") : I18n.T("shield.off_short"), StreamProof ? CGreen : CText2, _hot == 42);
     }
 
     private static string JoinLabels(string[] labels)
     {
         if (labels.Length == 1) return labels[0];
-        if (labels.Length == 2) return labels[0] + " and " + labels[1];
-        return string.Join(", ", labels, 0, labels.Length - 1) + " and " + labels[labels.Length - 1];
+        if (labels.Length == 2) return labels[0] + I18n.T("shield.and") + labels[1];
+        return string.Join(", ", labels, 0, labels.Length - 1) + I18n.T("shield.and") + labels[labels.Length - 1];
     }
 
     private void DrawUnprotectedBanner(Graphics g)
@@ -1233,7 +1331,7 @@ internal sealed class GlassView : Control
             g.FillEllipse(b, ix - 0.9f, iy + 2.6f, 1.8f, 1.8f);
 
         var btn = new Rectangle(r.Right - 6 - 136, r.Y + 5, 136, r.Height - 10);
-        var verb = _unprotLabels.Length == 1 ? " is open without protection" : " are open without protection";
+        var verb = _unprotLabels.Length == 1 ? I18n.T("shield.open_unprot_sg") : I18n.T("shield.open_unprot_pl");
         PaintUtil.DrawText(g, JoinLabels(_unprotLabels) + verb, _fNav,
             new Rectangle(r.X + 36, r.Y, btn.X - r.X - 44, r.Height),
             CText, StringAlignment.Near, StringAlignment.Center, false);
@@ -1241,7 +1339,7 @@ internal sealed class GlassView : Control
         using (var p = UiShapes.RoundedRect(btn, 8))
         using (var b = new SolidBrush(hot ? Color.White : Color.FromArgb(240, 240, 240, 244)))
             g.FillPath(b, p);
-        PaintUtil.DrawText(g, "Reopen protected", _fNav, btn, Color.FromArgb(12, 12, 15),
+        PaintUtil.DrawText(g, I18n.T("shield.reopen_protected"), _fNav, btn, Color.FromArgb(12, 12, 15),
             StringAlignment.Center, StringAlignment.Center, false);
     }
 
@@ -1250,7 +1348,7 @@ internal sealed class GlassView : Control
         var apps = _connected;
         if (apps.Length == 0)
         {
-            PaintUtil.DrawText(g, "Waiting for Discord or a browser to open…", _fMeta,
+            PaintUtil.DrawText(g, I18n.T("shield.waiting"), _fMeta,
                 new Rectangle(_canvas.X, y, _canvas.Width, 26), CText3,
                 StringAlignment.Center, StringAlignment.Center, false);
             return;
@@ -1323,8 +1421,9 @@ internal sealed class GlassView : Control
     // =====================================================================
     private void DrawVaultTab(Graphics g)
     {
-        DrawPageTitle(g, "Hidden items", null);
-        var tw = (int)Math.Ceiling(g.MeasureString("Hidden items", _fTitle, 1000, StringFormat.GenericTypographic).Width);
+        var pageTitle = I18n.T("masks.title");
+        DrawPageTitle(g, pageTitle, null);
+        var tw = (int)Math.Ceiling(g.MeasureString(pageTitle, _fTitle, 1000, StringFormat.GenericTypographic).Width);
         var cntW = Math.Max(22, (int)Math.Ceiling(g.MeasureString(Count ?? "0", _fBadge, 200, StringFormat.GenericTypographic).Width) + 14);
         Badge(g, new Rectangle(_canvas.X + Pad + tw + 10, TopRowMid - 9, cntW, 18), Count ?? "0", CText, Color.FromArgb(28, 255, 255, 255));
 
@@ -1361,7 +1460,7 @@ internal sealed class GlassView : Control
 
         DrawList(g);
 
-        var foot = !string.IsNullOrEmpty(Foot) ? Foot : "Click an item to see its real value. Only you can see this window.";
+        var foot = !string.IsNullOrEmpty(Foot) ? Foot : I18n.T("masks.footer");
         PaintUtil.DrawText(g, foot, _fMeta, _rFoot, CText3,
             StringAlignment.Near, StringAlignment.Center, false);
     }
@@ -1381,10 +1480,10 @@ internal sealed class GlassView : Control
             using (var ib = new SolidBrush(Color.FromArgb(14, 255, 255, 255)))
                 g.FillEllipse(ib, _rList.X + _rList.Width / 2f - 22f, mid - 54f, 44f, 44f);
             DrawMaskIcon(g, _rList.X + _rList.Width / 2f, mid - 32f, CText2);
-            PaintUtil.DrawText(g, "Nothing hidden yet", _fToggle,
+            PaintUtil.DrawText(g, I18n.T("masks.empty_title"), _fToggle,
                 new Rectangle(_rList.X, mid + 0, _rList.Width, 22), CText,
                 StringAlignment.Center, StringAlignment.Center, false);
-            PaintUtil.DrawText(g, "Type it in the box above, or use Email / Phone / Custom", _fMeta,
+            PaintUtil.DrawText(g, I18n.T("masks.empty_sub"), _fMeta,
                 new Rectangle(_rList.X + 20, mid + 22, _rList.Width - 40, 20), CText3,
                 StringAlignment.Center, StringAlignment.Center, false);
             return;
@@ -1426,8 +1525,8 @@ internal sealed class GlassView : Control
                 var textW = _rList.Right - 56 - textX;
                 PaintUtil.DrawText(g, row.Fake, _fList, new Rectangle(textX, rc.Y + 8, textW, 20),
                     CText, StringAlignment.Near, StringAlignment.Center, false);
-                var typeLabel = type == "email" ? "Email" : (type == "phone" ? "Phone" : "Custom");
-                var second = revealed ? ("Real: " + row.Real) : (typeLabel + "  ·  shown as this on stream");
+                var typeLabel = type == "email" ? I18n.T("masks.email") : (type == "phone" ? I18n.T("masks.phone") : I18n.T("masks.custom"));
+                var second = revealed ? (I18n.T("masks.real_prefix") + row.Real) : (typeLabel + I18n.T("masks.shown_stream"));
                 PaintUtil.DrawText(g, second, _fMeta, new Rectangle(textX, rc.Y + 27, textW, 17),
                     revealed ? CAmber : CText3, StringAlignment.Near, StringAlignment.Center, false);
 
@@ -1502,13 +1601,13 @@ internal sealed class GlassView : Control
     // =====================================================================
     private void DrawTrapTab(Graphics g)
     {
-        DrawPageTitle(g, "Stealer Guard", "Catches password and cookie stealers before your data leaves the PC");
+        DrawPageTitle(g, I18n.T("guard.title"), I18n.T("guard.subtitle"));
 
         var isArming = TrapEnabled && TrapArmedCount == 0 &&
             (TrapStatus ?? "").StartsWith("Arming", StringComparison.OrdinalIgnoreCase);
         var badgeText = NetworkKilled
-            ? "INTERNET CUT"
-            : (isArming ? "ARMING…" : (TrapEnabled ? ("ARMED  ·  " + TrapArmedCount + " DECOYS") : "OFF"));
+            ? I18n.T("shield.internet_cut")
+            : (isArming ? "…" : (TrapEnabled ? (I18n.T("guard.armed_badge") + TrapArmedCount + I18n.T("guard.decoys_suffix")) : I18n.T("shield.off_short").ToUpperInvariant()));
         var bw = (int)Math.Ceiling(g.MeasureString(badgeText, _fBadge).Width) + 26;
         var badgeRect = new Rectangle(_rMin.X - 12 - bw, TopRowMid - 11, bw, 22);
         var fg = NetworkKilled ? Color.FromArgb(254, 202, 202) : (TrapEnabled ? CGreen : CText2);
@@ -1521,29 +1620,29 @@ internal sealed class GlassView : Control
         {
             g.SetClip(clip);
             DrawSettingRow(g, _rTrapRow1, _rTrapSw1,
-                "Decoy traps",
-                "Plants fake wallets and password files that only malware would open",
+                I18n.T("guard.decoys_title"),
+                I18n.T("guard.decoys_desc"),
                 _swTrap, _hot == 30);
             Divider(g, _rTrapGroup.X + Inset, _rTrapGroup.Right - Inset, _rTrapRow1.Bottom);
             DrawSettingRow(g, _rTrapRow2, _rTrapSw2,
-                "Cut internet on detection",
+                I18n.T("guard.kill_title"),
                 GuardActive
-                    ? "Instantly disconnects Wi-Fi/Ethernet so nothing can be uploaded"
-                    : (GuardOutdated ? "Click Update Admin Guard below to match this version" : "Needs the one-time Admin Guard setup below"),
+                    ? I18n.T("guard.kill_desc")
+                    : (GuardOutdated ? I18n.T("guard.admin_outdated") : I18n.T("guard.admin_needs")),
                 _swKill, _hot == 31);
             Divider(g, _rTrapGroup.X + Inset, _rTrapGroup.Right - Inset, _rTrapRow2.Bottom);
             DrawSettingRow(g, _rTrapRow3, _rTrapSw3,
-                "Strict mode",
+                I18n.T("guard.strict_title"),
                 StrictMode
-                    ? "Reacts to the very first decoy touch (most sensitive)"
-                    : "Reacts to untrusted programs or a 2nd decoy within 10s",
+                    ? I18n.T("guard.strict_on_desc")
+                    : I18n.T("guard.strict_off_desc"),
                 _swStrict, _hot == 32);
         }
         g.Clip = prevTrapClip;
 
         if (!GuardActive)
         {
-            DrawButton(g, _rTrapBtnGuard, GuardOutdated ? "Update Admin Guard" : "Set up Admin Guard", true, _hot == 33);
+            DrawButton(g, _rTrapBtnGuard, GuardOutdated ? I18n.T("guard.update_btn") : I18n.T("guard.setup_btn"), true, _hot == 33);
         }
         else
         {
@@ -1561,13 +1660,13 @@ internal sealed class GlassView : Control
                 g.DrawLine(cp, x - 4f, y, x - 1f, y + 3f);
                 g.DrawLine(cp, x - 1f, y + 3f, x + 4.5f, y - 3.5f);
             }
-            PaintUtil.DrawText(g, "Admin Guard ready", _fNav,
+            PaintUtil.DrawText(g, I18n.T("guard.admin_ready"), _fNav,
                 new Rectangle(_rTrapBtnGuard.X + Inset + 14, _rTrapBtnGuard.Y, _rTrapBtnGuard.Width - Inset - 18, _rTrapBtnGuard.Height),
                 CGreen, StringAlignment.Near, StringAlignment.Center, false);
         }
 
-        DrawButton(g, _rTrapBtnTest, "Test alert", false, _hot == 34);
-        DrawButton(g, _rTrapBtnRestore, "Restore internet", NetworkKilled, _hot == 35);
+        DrawButton(g, _rTrapBtnTest, I18n.T("guard.test_btn"), false, _hot == 34);
+        DrawButton(g, _rTrapBtnRestore, I18n.T("shield.restore_internet"), NetworkKilled, _hot == 35);
 
         PaintUtil.DrawText(g, TrapStatus ?? "", _fMeta, _rTrapFoot,
             NetworkKilled ? CRed : CText3,
@@ -1595,24 +1694,209 @@ internal sealed class GlassView : Control
             StringAlignment.Center, StringAlignment.Center, false);
     }
 
+    public void RefreshLocale()
+    {
+        _railLabels = new[]
+        {
+            I18n.T("nav.shield"),
+            I18n.T("nav.masks"),
+            I18n.T("nav.guard"),
+            I18n.T("nav.about"),
+            I18n.T("nav.settings"),
+        };
+        _navLabels = new[]
+        {
+            I18n.T("masks.email"),
+            I18n.T("masks.phone"),
+            I18n.T("masks.custom"),
+            I18n.T("masks.bulk"),
+        };
+        if (_search != null)
+        {
+            _search.Ghost = I18n.T("masks.placeholder");
+            _search.Invalidate();
+        }
+        if (Width >= 200 && Height >= 200)
+        {
+            LayoutRects();
+            if (_search != null && _search.Bounds != _rBar) _search.Bounds = _rBar;
+        }
+        Invalidate();
+    }
+
     // =====================================================================
     // Tab 4 — Settings
     // =====================================================================
     private void DrawSettingsTab(Graphics g)
     {
-        DrawPageTitle(g, "Settings", null);
+        DrawPageTitle(g, I18n.T("settings.title"), null);
         FillGroup(g, _rSettingsGroup, Rad);
         var prevClip = g.Clip;
         using (var clip = UiShapes.RoundedRect(new Rectangle(_rSettingsGroup.X + 1, _rSettingsGroup.Y + 1, Math.Max(2, _rSettingsGroup.Width - 2), Math.Max(2, _rSettingsGroup.Height - 2)), Rad - 1))
         {
             g.SetClip(clip);
-            DrawSettingRow(g, _rStart, _rStartSw, "Start with Windows",
-                "Opens quietly in the tray when you log in", _swStart, _hot == 4);
+            DrawSettingRow(g, _rStart, _rStartSw, I18n.T("settings.startup_title"),
+                I18n.T("settings.startup_desc"), _swStart, _hot == 4);
             Divider(g, _rSettingsGroup.X + Inset, _rSettingsGroup.Right - Inset, _rStart.Bottom);
-            DrawSettingRow(g, _rProof, _rProofSw, "Stream proof",
-                "Hides this IntelByte window from OBS, Discord and screen capture", _swProof, _hot == 9);
+            DrawSettingRow(g, _rProof, _rProofSw, I18n.T("settings.proof_title"),
+                I18n.T("settings.proof_desc"), _swProof, _hot == 9);
+            Divider(g, _rSettingsGroup.X + Inset, _rSettingsGroup.Right - Inset, _rProof.Bottom);
+            DrawSettingRow(g, _rMaskIps, _rMaskIpsSw, I18n.T("settings.mask_ips_title"),
+                I18n.T("settings.mask_ips_desc"), _swMaskIps, _hot == 55);
+            Divider(g, _rSettingsGroup.X + Inset, _rSettingsGroup.Right - Inset, _rMaskIps.Bottom);
+            DrawWhitelistRow(g);
         }
         g.Clip = prevClip;
+
+        FillGroup(g, _rAppearGroup, Rad);
+        var prevClip2 = g.Clip;
+        using (var clip2 = UiShapes.RoundedRect(new Rectangle(_rAppearGroup.X + 1, _rAppearGroup.Y + 1, Math.Max(2, _rAppearGroup.Width - 2), Math.Max(2, _rAppearGroup.Height - 2)), Rad - 1))
+        {
+            g.SetClip(clip2);
+            DrawThemeRow(g);
+            Divider(g, _rAppearGroup.X + Inset, _rAppearGroup.Right - Inset, _rTheme.Bottom);
+            DrawOpacityRow(g);
+            Divider(g, _rAppearGroup.X + Inset, _rAppearGroup.Right - Inset, _rOpacity.Bottom);
+            DrawLanguageRow(g);
+        }
+        g.Clip = prevClip2;
+    }
+
+    private void DrawThemeRow(Graphics g)
+    {
+        var tx = _rTheme.X + Inset;
+        var tw = _rTheme.Width - Inset * 2;
+        var cur = ThemePrefs.ThemeIndex;
+        var title = I18n.T("settings.theme_title") + "  ·  " + ThemePrefs.Current.Name;
+        PaintUtil.DrawText(g, title, _fToggle, new Rectangle(tx, _rTheme.Y + 8, tw, 18),
+            CText, StringAlignment.Near, StringAlignment.Center, false);
+        PaintUtil.DrawText(g, I18n.T("settings.theme_desc"), _fMeta, new Rectangle(tx, _rTheme.Y + 24, tw, 15),
+            CText3, StringAlignment.Near, StringAlignment.Center, false);
+
+        for (var i = 0; i < 8; i++)
+        {
+            var r = _rThemeBtns[i];
+            var active = i == cur;
+            var hot = _hot == 60 + i;
+            var def = ThemePrefs.Themes[i];
+
+            // Sleek tinted glass pill card
+            var cardBg = active
+                ? Color.FromArgb(72, def.Swatch.R, def.Swatch.G, def.Swatch.B)
+                : (hot ? Color.FromArgb(42, def.Swatch.R, def.Swatch.G, def.Swatch.B) : Color.FromArgb(24, def.GroupRgb.R, def.GroupRgb.G, def.GroupRgb.B));
+            using (var p = UiShapes.RoundedRect(r, 8))
+            using (var b = new SolidBrush(cardBg))
+                g.FillPath(b, p);
+
+            if (active || hot)
+                GlassPaint.DrawTopSpecular(g, r, 8, active ? 44 : 26);
+
+            var borderCol = active
+                ? Color.FromArgb(220, def.Accent.R, def.Accent.G, def.Accent.B)
+                : (hot ? Color.FromArgb(120, def.Accent.R, def.Accent.G, def.Accent.B) : Color.FromArgb(30, 255, 255, 255));
+            using (var p = UiShapes.RoundedRect(new Rectangle(r.X, r.Y, r.Width - 1, r.Height - 1), 8))
+            using (var pen = new Pen(borderCol, active ? 1.4f : 1f))
+                g.DrawPath(pen, p);
+
+            // Mini dual-tone gradient orb on left
+            var orb = new Rectangle(r.X + 9, r.Y + (r.Height - 12) / 2, 12, 12);
+            using (var ob = new LinearGradientBrush(orb, def.Accent, def.BgRgb, LinearGradientMode.ForwardDiagonal))
+                g.FillEllipse(ob, orb);
+            using (var op = new Pen(Color.FromArgb(active ? 200 : 90, 255, 255, 255), 1f))
+                g.DrawEllipse(op, orb);
+
+            PaintUtil.DrawText(g, def.Name, _fNav,
+                new Rectangle(orb.Right + 7, r.Y, r.Right - orb.Right - 11, r.Height),
+                active ? Color.White : (hot ? CText : CText2),
+                StringAlignment.Near, StringAlignment.Center, false);
+        }
+    }
+
+    private void DrawOpacityRow(Graphics g)
+    {
+        var tx = _rOpacity.X + Inset;
+        var tw = Math.Max(80, _rOpacityTrack.X - tx - 16);
+        PaintUtil.DrawText(g, I18n.T("settings.opacity_title"), _fToggle, new Rectangle(tx, _rOpacity.Y + 8, tw, 19),
+            CText, StringAlignment.Near, StringAlignment.Center, false);
+        PaintUtil.DrawText(g, I18n.T("settings.opacity_desc"), _fMeta, new Rectangle(tx, _rOpacity.Y + 28, tw, 17),
+            CText3, StringAlignment.Near, StringAlignment.Center, false);
+
+        var pct = ThemePrefs.OpacityPercent;
+        var frac = (pct - 15f) / 85f;
+        var barH = 6;
+        var barY = _rOpacityTrack.Y + (_rOpacityTrack.Height - barH) / 2;
+        var trackRect = new Rectangle(_rOpacityTrack.X, barY, _rOpacityTrack.Width, barH);
+        using (var tp = UiShapes.RoundedRect(trackRect, 3))
+        using (var tb = new SolidBrush(Color.FromArgb(46, 255, 255, 255)))
+            g.FillPath(tb, tp);
+
+        var fillW = Math.Max(6, (int)Math.Round(frac * _rOpacityTrack.Width));
+        var fillRect = new Rectangle(_rOpacityTrack.X, barY, fillW, barH);
+        using (var fp = UiShapes.RoundedRect(fillRect, 3))
+        using (var fb = new SolidBrush(ThemePrefs.AccentColor))
+            g.FillPath(fb, fp);
+
+        var kx = _rOpacityTrack.X + (int)Math.Round(frac * _rOpacityTrack.Width);
+        var ky = _rOpacityTrack.Y + _rOpacityTrack.Height / 2;
+        var kd = (_hot == 70 || _opacityDragging) ? 16 : 14;
+        using (var kb = new SolidBrush(Color.White))
+            g.FillEllipse(kb, kx - kd / 2, ky - kd / 2, kd, kd);
+
+        PaintUtil.DrawText(g, pct + "%", _fNav,
+            new Rectangle(_rOpacityTrack.Right + 8, _rOpacity.Y, 38, _rOpacity.Height),
+            CText2, StringAlignment.Far, StringAlignment.Center, false);
+    }
+
+    private void DrawWhitelistRow(Graphics g)
+    {
+        var hot = _hot == 56;
+        if (hot)
+        {
+            using (var b = new SolidBrush(Color.FromArgb(12, 255, 255, 255)))
+                g.FillRectangle(b, _rWhitelist);
+        }
+        var tx = _rWhitelist.X + Inset;
+        var tw = Math.Max(80, _rWhitelistBtn.X - tx - 16);
+        var wlCount = UserWhitelist.Count;
+        var title = I18n.T("settings.wl_title") + (wlCount > 0 ? (" (" + wlCount + ")") : "");
+        PaintUtil.DrawText(g, title, _fToggle, new Rectangle(tx, _rWhitelist.Y + 7, tw, 19),
+            CText, StringAlignment.Near, StringAlignment.Center, false);
+        PaintUtil.DrawText(g, I18n.T("settings.wl_desc"), _fMeta, new Rectangle(tx, _rWhitelist.Y + 27, tw, 17),
+            CText3, StringAlignment.Near, StringAlignment.Center, false);
+        DrawButton(g, _rWhitelistBtn, I18n.T("settings.wl_manage"), false, hot);
+    }
+
+    private void DrawLanguageRow(Graphics g)
+    {
+        var tx = _rLang.X + Inset;
+        var tw = Math.Max(80, _rLangBtns[0].X - tx - 16);
+        PaintUtil.DrawText(g, I18n.T("settings.lang_title"), _fToggle, new Rectangle(tx, _rLang.Y + 9, tw, 19),
+            CText, StringAlignment.Near, StringAlignment.Center, false);
+        PaintUtil.DrawText(g, I18n.T("settings.lang_desc"), _fMeta, new Rectangle(tx, _rLang.Y + 29, tw, 17),
+            CText3, StringAlignment.Near, StringAlignment.Center, false);
+
+        var cur = I18n.CurrentIndex;
+        for (var i = 0; i < 4; i++)
+        {
+            var r = _rLangBtns[i];
+            var active = i == cur;
+            var hot = _hot == 50 + i;
+            var bg = active
+                ? (hot ? Color.White : Color.FromArgb(240, 240, 240, 244))
+                : (hot ? Color.FromArgb(44, 255, 255, 255) : Color.FromArgb(20, 255, 255, 255));
+            using (var p = UiShapes.RoundedRect(r, 8))
+            using (var b = new SolidBrush(bg))
+                g.FillPath(b, p);
+            if (!active)
+            {
+                using (var p = UiShapes.RoundedRect(new Rectangle(r.X, r.Y, r.Width - 1, r.Height - 1), 8))
+                using (var pen = new Pen(hot ? Color.FromArgb(64, 255, 255, 255) : CEdge, 1f))
+                    g.DrawPath(pen, p);
+            }
+            var fg = active ? Color.FromArgb(12, 12, 15) : (hot ? CText : CText2);
+            PaintUtil.DrawText(g, I18n.NativeNames[i], _fNav, r, fg,
+                StringAlignment.Center, StringAlignment.Center, false);
+        }
     }
 
     private void DrawSettingRow(Graphics g, Rectangle row, Rectangle sw, string title, string desc, float swPos, bool hot)
@@ -1624,9 +1908,10 @@ internal sealed class GlassView : Control
         }
         var tx = row.X + Inset;
         var tw = sw.X - tx - 16;
-        PaintUtil.DrawText(g, title, _fToggle, new Rectangle(tx, row.Y + 12, tw, 20),
+        var topY = Math.Max(6, (row.Height - 38) / 2);
+        PaintUtil.DrawText(g, title, _fToggle, new Rectangle(tx, row.Y + topY, tw, 19),
             CText, StringAlignment.Near, StringAlignment.Center, false);
-        PaintUtil.DrawText(g, desc, _fMeta, new Rectangle(tx, row.Y + 33, tw, 18),
+        PaintUtil.DrawText(g, desc, _fMeta, new Rectangle(tx, row.Y + topY + 20, tw, 17),
             CText3, StringAlignment.Near, StringAlignment.Center, false);
         DrawSwitch(g, sw, swPos, hot);
     }
@@ -1635,7 +1920,8 @@ internal sealed class GlassView : Control
     {
         pos = UiAnim.Clamp01(pos);
         var trackOff = hot ? Color.FromArgb(72, 255, 255, 255) : Color.FromArgb(46, 255, 255, 255);
-        var trackOn = hot ? Color.White : Color.FromArgb(240, 240, 240, 244);
+        var ac = ThemePrefs.AccentColor;
+        var trackOn = hot ? Color.FromArgb(255, Math.Min(255, ac.R + 18), Math.Min(255, ac.G + 18), Math.Min(255, ac.B + 18)) : ac;
         var track = UiAnim.LerpColor(trackOff, trackOn, pos);
         using (var p = UiShapes.RoundedRect(r, r.Height / 2))
         using (var b = new SolidBrush(track))
@@ -1685,12 +1971,12 @@ internal sealed class GlassView : Control
         PaintUtil.DrawText(g, "IntelByte", _fTitle,
             new Rectangle(_rInfoCard.X, markBox.Bottom + 14, _rInfoCard.Width, 28),
             CText, StringAlignment.Center, StringAlignment.Center, false);
-        PaintUtil.DrawText(g, "Screen privacy  ·  version " + Program.AppVersion, _fMeta,
+        PaintUtil.DrawText(g, I18n.T("about.subtitle") + Program.AppVersion, _fMeta,
             new Rectangle(_rInfoCard.X, markBox.Bottom + 42, _rInfoCard.Width, 18),
             CText3, StringAlignment.Center, StringAlignment.Center, false);
 
         // Status pill
-        var summary = (on ? "Protection on" : "Protection off") + "   ·   " + (Count ?? "0") + " hidden";
+        var summary = (on ? I18n.T("shield.on") : I18n.T("shield.off")) + "   ·   " + (Count ?? "0") + " " + I18n.T("shield.hidden_items").ToLowerInvariant();
         var sw = (int)Math.Ceiling(g.MeasureString(summary, _fNav).Width) + 40;
         var sr = new Rectangle(_rInfoCard.X + (_rInfoCard.Width - sw) / 2, markBox.Bottom + 74, sw, 30);
         using (var p = UiShapes.RoundedRect(sr, 15))
@@ -1723,8 +2009,23 @@ internal sealed class GlassView : Control
         base.OnMouseWheel(e);
     }
 
+    private void UpdateOpacityFromX(int x)
+    {
+        if (_rOpacityTrack.Width <= 0) return;
+        var frac = (float)(x - _rOpacityTrack.X) / _rOpacityTrack.Width;
+        if (frac < 0f) frac = 0f;
+        if (frac > 1f) frac = 1f;
+        ThemePrefs.SetOpacity((int)Math.Round(15f + frac * 85f));
+        Invalidate();
+    }
+
     protected override void OnMouseMove(MouseEventArgs e)
     {
+        if (_opacityDragging)
+        {
+            UpdateOpacityFromX(e.X);
+            return;
+        }
         var hot = Hit(e.Location);
         var list = _tab == 1 ? ListAt(e.Location) : -1;
         var remHot = false;
@@ -1796,10 +2097,37 @@ internal sealed class GlassView : Control
         }
         if (hot == 4) { if (StartupClick != null) StartupClick(this, EventArgs.Empty); return; }
         if (hot == 9) { if (StreamProofClick != null) StreamProofClick(this, EventArgs.Empty); return; }
+        if (hot == 55) { if (MaskIpsClick != null) MaskIpsClick(this, EventArgs.Empty); return; }
+        if (hot == 56) { if (WhitelistClick != null) WhitelistClick(this, EventArgs.Empty); return; }
+        if (hot >= 50 && hot <= 53)
+        {
+            I18n.SetLanguage(I18n.Codes[hot - 50]);
+            RefreshLocale();
+            if (LanguageChanged != null) LanguageChanged(this, EventArgs.Empty);
+            return;
+        }
+        if (hot >= 60 && hot <= 67)
+        {
+            ThemePrefs.SetTheme(hot - 60);
+            Invalidate();
+            return;
+        }
+        if (hot == 70)
+        {
+            _opacityDragging = true;
+            Capture = true;
+            UpdateOpacityFromX(e.X);
+            return;
+        }
         if (hot == 7) { OpenUrl("https://intelbyte.cc"); return; }
         if (hot == 8) { OpenUrl("https://discord.gg/intelbyte"); return; }
-        if (hot >= 10 && hot <= 12)
+        if (hot >= 10 && hot <= 13)
         {
+            if (hot == 13)
+            {
+                if (BulkAddClick != null && !Busy) BulkAddClick(this, EventArgs.Empty);
+                return;
+            }
             if (KindClick != null && !Busy) KindClick(_navKinds[hot - 10]);
             return;
         }
@@ -1830,6 +2158,12 @@ internal sealed class GlassView : Control
 
     protected override void OnMouseUp(MouseEventArgs e)
     {
+        if (_opacityDragging)
+        {
+            _opacityDragging = false;
+            Capture = false;
+            Invalidate();
+        }
         if (_heroPressed)
         {
             _heroPressed = false;
@@ -1880,6 +2214,14 @@ internal sealed class GlassView : Control
         {
             if (_rStart.Contains(pt)) return 4;
             if (_rProof.Contains(pt)) return 9;
+            if (_rMaskIps.Contains(pt)) return 55;
+            if (_rWhitelist.Contains(pt)) return 56;
+            for (var i = 0; i < 8; i++)
+                if (_rThemeBtns[i].Contains(pt)) return 60 + i;
+            var hitTrack = new Rectangle(_rOpacityTrack.X - 8, _rOpacityTrack.Y - 6, _rOpacityTrack.Width + 16, _rOpacityTrack.Height + 12);
+            if (hitTrack.Contains(pt)) return 70;
+            for (var i = 0; i < 4; i++)
+                if (_rLangBtns[i].Contains(pt)) return 50 + i;
         }
         return -1;
     }

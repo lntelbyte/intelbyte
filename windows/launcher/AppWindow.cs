@@ -93,6 +93,10 @@ internal sealed class AppWindow : IbForm
             StreamCapture.SetHidden(_ui.StreamProof);
             _ui.Invalidate();
         };
+        _ui.LanguageChanged += delegate { RebuildTrayMenu(); };
+        _ui.MaskIpsClick += delegate { OnMaskIpsToggled(); };
+        _ui.WhitelistClick += delegate { OpenWhitelistDialog(); };
+        _ui.BulkAddClick += delegate { BulkAddItems(); };
         _ui.TrapToggleClick += delegate { OnTrapToggled(); };
         _ui.KillSwitchToggleClick += delegate { OnKillSwitchToggled(); };
         _ui.StrictModeToggleClick += delegate { OnStrictModeToggled(); };
@@ -165,6 +169,7 @@ internal sealed class AppWindow : IbForm
         if (_bootDone) return;
         _bootDone = true;
         _ui.Startup = StartupEnabled();
+        _ui.MaskIps = LoadMaskIpsState();
         AutoStart();
         if (Environment.GetEnvironmentVariable("INTELBYTE_GUI_PREVIEW") != "1")
         {
@@ -241,14 +246,101 @@ internal sealed class AppWindow : IbForm
             if (ids != null && ids.Length > 0) ReopenProtected(ids);
         };
 
+        RebuildTrayMenu();
+    }
+
+    private void RebuildTrayMenu()
+    {
+        if (_tray == null) return;
+        _tray.Text = I18n.T("tray.tooltip");
+        var old = _tray.ContextMenuStrip;
         var menu = new ContextMenuStrip();
-        menu.Items.Add("Open IntelByte", null, delegate { ShowFromTray(); });
+        menu.Items.Add(I18n.T("tray.open"), null, delegate { ShowFromTray(); });
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Start / Stop protection", null, delegate { ToggleShield(); });
-        menu.Items.Add("Restore Internet", null, delegate { RestoreNetAsync(); });
+        menu.Items.Add(I18n.T("tray.toggle"), null, delegate { ToggleShield(); });
+        menu.Items.Add(I18n.T("tray.restore_net"), null, delegate { RestoreNetAsync(); });
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Quit", null, delegate { _reallyQuit = true; Close(); });
+        menu.Items.Add(I18n.T("tray.quit"), null, delegate { _reallyQuit = true; Close(); });
         _tray.ContextMenuStrip = menu;
+        if (old != null)
+        {
+            try { old.Dispose(); } catch { }
+        }
+    }
+
+    private static bool LoadMaskIpsState()
+    {
+        try
+        {
+            var cfgPath = Path.Combine(
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "intelbyte"),
+                "config.json");
+            if (!File.Exists(cfgPath)) return false;
+            var txt = File.ReadAllText(cfgPath);
+            return Regex.IsMatch(txt, "\"maskIps\"\\s*:\\s*true", RegexOptions.IgnoreCase);
+        }
+        catch { return false; }
+    }
+
+    private void OnMaskIpsToggled()
+    {
+        var next = !_ui.MaskIps;
+        _ui.MaskIps = next;
+        _ui.Invalidate();
+        RunBg(new[] { new[] { "mask-ips", next ? "on" : "off" } }, delegate { });
+    }
+
+    private void OpenWhitelistDialog()
+    {
+        using (var dlg = new WhitelistPrompt())
+        {
+            dlg.ShowDialog(this);
+        }
+        _ui.Invalidate();
+    }
+
+    private void BulkAddItems()
+    {
+        using (var dlg = new BulkImportPrompt())
+        {
+            if (dlg.ShowDialog(this) != DialogResult.OK) return;
+            var entries = dlg.Entries;
+            if (entries == null || entries.Length == 0) return;
+            var fake = dlg.FakeOverride;
+            var cmds = new List<string[]>();
+            for (var i = 0; i < entries.Length; i++)
+            {
+                var raw = entries[i];
+                var cmd = DetectProtectCommand(raw);
+                if (!string.IsNullOrEmpty(fake))
+                    cmds.Add(new[] { cmd, raw, fake });
+                else
+                    cmds.Add(new[] { cmd, raw });
+            }
+            SetBusy(true, I18n.T("status.adding"));
+            RunBg(cmds.ToArray(), delegate { RefreshAsync(true); });
+        }
+    }
+
+    private static string DetectProtectCommand(string raw)
+    {
+        if (raw.IndexOf('@') > 0 && raw.IndexOf('.') > raw.IndexOf('@'))
+            return "protect-mail";
+        var digits = 0;
+        var validPhone = true;
+        for (var i = 0; i < raw.Length; i++)
+        {
+            var ch = raw[i];
+            if (char.IsDigit(ch)) digits++;
+            else if (ch != '+' && ch != ' ' && ch != '-' && ch != '(' && ch != ')' && ch != '.')
+            {
+                validPhone = false;
+                break;
+            }
+        }
+        if (validPhone && digits >= 7 && digits <= 15)
+            return "protect-phone";
+        return "protect-custom";
     }
 
     private void HideToTray()

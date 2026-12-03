@@ -12,6 +12,9 @@ function agent(DATA) {
   var hasPhones = false;
   var customLookup = {};
   var customRe = null;
+  var maskIps = false;
+  var ipv4Re = /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g;
+  var ipv6Re = /\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}\b/g;
   var phoneRe = /[+(]?\d(?:[\s().\-]{0,2}\d){6,}/g;
   var maskRe = /([*•·●∗]{3,})(\d{2,4})/g;
   var docs = [];
@@ -108,6 +111,29 @@ function agent(DATA) {
       creals.push(esc(String(customs[m][0])));
     }
     customRe = creals.length ? new RegExp(creals.join('|'), 'gi') : null;
+    maskIps = !!(data && data.maskIps);
+  }
+
+  function fakeIp(ip) {
+    if (ip === '127.0.0.1' || ip === '0.0.0.0' || ip === '255.255.255.255') return ip;
+    var h = 2166136261;
+    for (var i = 0; i < ip.length; i++) {
+      h ^= ip.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    var last = (Math.abs(h) % 253) + 1;
+    return '198.51.100.' + last;
+  }
+
+  function fakeIpv6(ip) {
+    if (ip === '::1' || ip === '::') return ip;
+    var h = 2166136261;
+    for (var i = 0; i < ip.length; i++) {
+      h ^= ip.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    var hex = (Math.abs(h) & 0xffff).toString(16);
+    return '2001:db8:85a3::' + hex;
   }
 
   function replaceEmailMatch(m) {
@@ -161,6 +187,10 @@ function agent(DATA) {
         var r = customLookup[m.toLowerCase()];
         return r != null ? r : m;
       });
+    }
+    if (maskIps) {
+      out = out.replace(ipv4Re, fakeIp);
+      out = out.replace(ipv6Re, fakeIpv6);
     }
     return out;
   }
@@ -222,6 +252,28 @@ function agent(DATA) {
         if (m.index === customRe.lastIndex) customRe.lastIndex++;
       }
     }
+    if (maskIps) {
+      ipv4Re.lastIndex = 0;
+      while ((m = ipv4Re.exec(text)) !== null) {
+        var repIp = fakeIp(m[0]);
+        var is0 = m.index;
+        var ie0 = is0 + m[0].length;
+        if (repIp !== m[0] && !overlaps(spans, is0, ie0)) {
+          spans.push({ start: is0, end: ie0, rep: repIp });
+        }
+        if (m.index === ipv4Re.lastIndex) ipv4Re.lastIndex++;
+      }
+      ipv6Re.lastIndex = 0;
+      while ((m = ipv6Re.exec(text)) !== null) {
+        var rep6 = fakeIpv6(m[0]);
+        var i6s = m.index;
+        var i6e = i6s + m[0].length;
+        if (rep6 !== m[0] && !overlaps(spans, i6s, i6e)) {
+          spans.push({ start: i6s, end: i6e, rep: rep6 });
+        }
+        if (m.index === ipv6Re.lastIndex) ipv6Re.lastIndex++;
+      }
+    }
     spans.sort(function (a, b) {
       return a.start - b.start;
     });
@@ -242,7 +294,7 @@ function agent(DATA) {
   }
 
   function fix(node) {
-    if (!emailRe && !hasPhones && !customRe) return;
+    if (!emailRe && !hasPhones && !customRe && !maskIps) return;
     if (inEditable(node)) return;
     var v = node.nodeValue;
     if (!v) return;
@@ -251,7 +303,7 @@ function agent(DATA) {
   }
 
   function fixTitle(doc) {
-    if (!doc || (!emailRe && !hasPhones && !customRe)) return;
+    if (!doc || (!emailRe && !hasPhones && !customRe && !maskIps)) return;
     try {
       var t = doc.title;
       if (t) {
@@ -331,7 +383,7 @@ function agent(DATA) {
   }
 
   function fixAttrsOnEl(el) {
-    if ((!emailRe && !hasPhones && !customRe) || !el || el.nodeType !== 1 || !el.getAttribute) return;
+    if ((!emailRe && !hasPhones && !customRe && !maskIps) || !el || el.nodeType !== 1 || !el.getAttribute) return;
     if (inEditable(el)) return;
     for (var i = 0; i < ATTRS.length; i++) {
       var a = ATTRS[i];
@@ -344,7 +396,7 @@ function agent(DATA) {
   }
 
   function fixAttrs(root) {
-    if ((!emailRe && !hasPhones && !customRe) || !root) return;
+    if ((!emailRe && !hasPhones && !customRe && !maskIps) || !root) return;
     if (root.nodeType === 1) fixAttrsOnEl(root);
     if (!root.querySelectorAll) return;
     var els;
@@ -425,7 +477,7 @@ function agent(DATA) {
   }
 
   function fixSplit(root) {
-    if ((!emailRe && !hasPhones && !customRe) || !root) return;
+    if ((!emailRe && !hasPhones && !customRe && !maskIps) || !root) return;
     if (root.nodeType === 1) fixSplitNodes(root);
     if (!root.querySelectorAll) return;
     var marks;
@@ -450,7 +502,7 @@ function agent(DATA) {
   }
 
   function walk(root) {
-    if ((!emailRe && !hasPhones && !customRe) || !root) return;
+    if ((!emailRe && !hasPhones && !customRe && !maskIps) || !root) return;
     if (root.nodeType === 3) {
       fix(root);
       return;
