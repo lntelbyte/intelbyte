@@ -44,7 +44,7 @@ internal sealed class AlertOverlay : IbForm
             _procExited = true;
 
         var hasGuidance = !string.IsNullOrEmpty(AlertGuidance.For(info));
-        Text = "IntelByte Security Alert";
+        Text = I18n.T("alert.window_title");
         StartPosition = FormStartPosition.CenterScreen;
         TopMost = true;
         MinimizeBox = false;
@@ -302,8 +302,8 @@ internal sealed class AlertOverlay : IbForm
         var heroX = emblem.Right + 15;
         var heroW = Width - heroX - Pad;
         var headline = netStillCut
-            ? "Internet Disconnected"
-            : (_netRestored ? "Internet Restored" : (isTest ? "Simulation Triggered" : "Threat Blocked"));
+            ? I18n.T("alert.title_net")
+            : (_netRestored ? I18n.T("alert.restore_net") : (isTest ? I18n.T("alert.title_sim") : I18n.T("alert.title_blocked")));
 
         PaintUtil.DrawText(g, headline, _fTitle,
             new Rectangle(heroX, Header + 16, heroW, 26), AppTheme.TextPrimary,
@@ -311,7 +311,7 @@ internal sealed class AlertOverlay : IbForm
 
         var sub = (_info != null && !string.IsNullOrEmpty(_info.Reason))
             ? _info.Reason
-            : "Unauthorized access to a protected resource was blocked.";
+            : I18n.T("alert.default_reason");
         PaintUtil.DrawText(g, sub, _fSub,
             new Rectangle(heroX, Header + 44, heroW, 38), Color.FromArgb(196, 196, 206),
             StringAlignment.Near, StringAlignment.Near, true);
@@ -327,7 +327,7 @@ internal sealed class AlertOverlay : IbForm
             g.DrawPath(cpen, cp);
 
         var targetText = FormatTargetText(_info);
-        var procBase = "Unidentified process";
+        var procBase = I18n.T("alert.unidentified");
         var pathText = _info != null && !string.IsNullOrEmpty(_info.TrapPath) ? _info.TrapPath : "-";
         var pillMode = 0; // 0 = none, 1 = FROZEN, 2 = TERMINATED, 3 = EXITED
         if (_info != null && _info.ProcessInfo != null && !string.IsNullOrEmpty(_info.ProcessInfo.Name))
@@ -340,7 +340,7 @@ internal sealed class AlertOverlay : IbForm
         }
         var dateText = _info != null ? _info.Timestamp.ToString("dd.MM.yyyy") : "";
 
-        DrawTelemetryRow(g, card, 0, "TARGET / TRAP", targetText, null, 0, false);
+        DrawTelemetryRow(g, card, 0, I18n.T("alert.target_label"), targetText, null, 0, false);
         using (var div = new Pen(Color.FromArgb(18, 255, 255, 255), 1f))
         {
             g.DrawLine(div, card.X + 14, card.Y + 57, card.Right - 14, card.Y + 57);
@@ -373,7 +373,7 @@ internal sealed class AlertOverlay : IbForm
                 g.FillPath(barBrush, barPath);
 
             var labelColor = _netRestored ? Color.FromArgb(156, 220, 178) : Color.FromArgb(206, 172, 178);
-            PaintUtil.DrawText(g, "WHAT TO DO NOW", _fLabel,
+            PaintUtil.DrawText(g, I18n.T("alert.what_to_do"), _fLabel,
                 new Rectangle(box.X + 16, box.Y + 11, box.Width - 28, 15), labelColor,
                 StringAlignment.Near, StringAlignment.Center, false);
             PaintUtil.DrawText(g, steps, _fSub,
@@ -383,12 +383,12 @@ internal sealed class AlertOverlay : IbForm
 
         // 6. Tactile Bottom Action Buttons
         if (HasProcessPath)
-            DrawActionBtn(g, _rFolder, "Open Folder", 3, _hFolder, false, false, true);
+            DrawActionBtn(g, _rFolder, I18n.T("alert.open_folder"), 3, _hFolder, false, false, true);
 
         if (HasKillableProcess)
-            DrawActionBtn(g, _rKill, "Kill Process", 2, _hKill, false, true, false);
+            DrawActionBtn(g, _rKill, I18n.T("alert.kill"), 2, _hKill, false, true, false);
 
-        var primaryLabel = netStillCut ? "Restore Internet" : "Dismiss";
+        var primaryLabel = netStillCut ? I18n.T("alert.restore_net") : I18n.T("alert.dismiss");
         DrawActionBtn(g, _rPrimary, primaryLabel, 1, _hPrimary, true, netStillCut, false);
     }
 

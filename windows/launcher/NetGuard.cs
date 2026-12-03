@@ -143,6 +143,9 @@ internal static class NetGuard
         if (IsIntelByteShieldNode(pid, exePath))
             return true;
 
+        if (UserWhitelist.IsWhitelisted(cleanName, exePath))
+            return true;
+
         if (!string.IsNullOrEmpty(exePath) &&
             (IsTrustedAvBinary(cleanName, exePath) || IsTrustedCloudSyncBinary(cleanName, exePath)))
             return true;
@@ -200,15 +203,40 @@ internal static class NetGuard
         try
         {
             if (pid <= 4 || string.IsNullOrEmpty(exePath)) return false;
-            // Only the admin-protected copy (user-writable files can be edited by anyone
-            // running as the user), with no node-hook env vars and no debugger socket.
-            var node = ShieldTrust.TrustedNode;
-            var script = ShieldTrust.TrustedScript;
-            if (!string.Equals(Path.GetFullPath(exePath), node, StringComparison.OrdinalIgnoreCase)) return false;
+            var fullExe = Path.GetFullPath(exePath);
             var args = SplitCommandLine(GetProcessCommandLine(pid));
             if (args.Count < 2) return false;
-            if (!string.Equals(Path.GetFullPath(args[0]), node, StringComparison.OrdinalIgnoreCase)) return false;
-            if (!string.Equals(Path.GetFullPath(args[1]), script, StringComparison.OrdinalIgnoreCase)) return false;
+
+            // Accept the admin-protected copy OR the bundled node.exe running
+            // app\bin\intelbyte.js from the same install folder (custom install paths).
+            var matched = false;
+            var node = ShieldTrust.TrustedNode;
+            var script = ShieldTrust.TrustedScript;
+            if (string.Equals(fullExe, node, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(Path.GetFullPath(args[0]), node, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(Path.GetFullPath(args[1]), script, StringComparison.OrdinalIgnoreCase))
+            {
+                matched = true;
+            }
+            else if (fullExe.EndsWith("\\node\\node.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                // Only trust the node.exe sitting inside THIS running IntelByte.exe's own install folder
+                // (never an arbitrary folder like Temp/Downloads) and require a valid code signature.
+                var selfDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+                var installRoot = Path.GetDirectoryName(Path.GetDirectoryName(fullExe));
+                if (!string.IsNullOrEmpty(selfDir) && !string.IsNullOrEmpty(installRoot) &&
+                    string.Equals(Path.GetFullPath(selfDir), Path.GetFullPath(installRoot), StringComparison.OrdinalIgnoreCase) &&
+                    IsExecutableTrusted(fullExe))
+                {
+                    var localScript = Path.GetFullPath(Path.Combine(installRoot, "app\\bin\\intelbyte.js"));
+                    if (string.Equals(Path.GetFullPath(args[0]), fullExe, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(Path.GetFullPath(args[1]), localScript, StringComparison.OrdinalIgnoreCase))
+                    {
+                        matched = true;
+                    }
+                }
+            }
+            if (!matched) return false;
             return ShieldTrust.IsCleanShieldProcess(pid);
         }
         catch { return false; }
@@ -453,6 +481,7 @@ internal static class NetGuard
     public static bool IsExecutableTrusted(string exePath)
     {
         if (string.IsNullOrEmpty(exePath)) return false;
+        if (UserWhitelist.IsWhitelisted(Path.GetFileNameWithoutExtension(exePath), exePath)) return true;
         var norm = exePath.Replace('/', '\\');
         if (norm.IndexOf("..", StringComparison.Ordinal) >= 0) return false;
         var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows).TrimEnd('\\') + "\\";

@@ -12,6 +12,8 @@ function agent(DATA) {
   var hasPhones = false;
   var customLookup = {};
   var customRe = null;
+  var maskIps = false;
+  var ipv4Re = /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g;
   var phoneRe = /[+(]?\d(?:[\s().\-]{0,2}\d){6,}/g;
   var maskRe = /([*•·●∗]{3,})(\d{2,4})/g;
   var docs = [];
@@ -108,6 +110,18 @@ function agent(DATA) {
       creals.push(esc(String(customs[m][0])));
     }
     customRe = creals.length ? new RegExp(creals.join('|'), 'gi') : null;
+    maskIps = !!(data && data.maskIps);
+  }
+
+  function fakeIp(ip) {
+    if (ip === '127.0.0.1' || ip === '0.0.0.0' || ip === '255.255.255.255') return ip;
+    var h = 2166136261;
+    for (var i = 0; i < ip.length; i++) {
+      h ^= ip.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    var last = (Math.abs(h) % 253) + 1;
+    return '198.51.100.' + last;
   }
 
   function replaceEmailMatch(m) {
@@ -161,6 +175,9 @@ function agent(DATA) {
         var r = customLookup[m.toLowerCase()];
         return r != null ? r : m;
       });
+    }
+    if (maskIps) {
+      out = out.replace(ipv4Re, fakeIp);
     }
     return out;
   }
@@ -220,6 +237,18 @@ function agent(DATA) {
           spans.push({ start: cs, end: ce, rep: cr });
         }
         if (m.index === customRe.lastIndex) customRe.lastIndex++;
+      }
+    }
+    if (maskIps) {
+      ipv4Re.lastIndex = 0;
+      while ((m = ipv4Re.exec(text)) !== null) {
+        var repIp = fakeIp(m[0]);
+        var is0 = m.index;
+        var ie0 = is0 + m[0].length;
+        if (repIp !== m[0] && !overlaps(spans, is0, ie0)) {
+          spans.push({ start: is0, end: ie0, rep: repIp });
+        }
+        if (m.index === ipv4Re.lastIndex) ipv4Re.lastIndex++;
       }
     }
     spans.sort(function (a, b) {

@@ -22,6 +22,7 @@ const DEFAULTS = {
   autoRelaunch: true,
 
   scrubAddressBar: true,
+  maskIps: false,
   emails: [],
   phones: [],
   customs: [],
@@ -250,5 +251,5 @@ export function buildPayloadData(cfg) {
   const customs = (cfg.customs || [])
     .map((t) => [t.real, t.fake])
     .sort((a, b) => b[0].length - a[0].length);
-  return { emails, phones, customs };
+  return { emails, phones, customs, maskIps: !!cfg.maskIps };
 }

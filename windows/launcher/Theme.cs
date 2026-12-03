@@ -359,8 +359,18 @@ internal static class GlassPaint
         if (bounds.Width < 4 || bounds.Height < 4) return;
 
         // Uniform smoked frosted glass tint layered directly over pure DWM BlurBehind
-        using (var tint = new SolidBrush(Color.FromArgb(active ? 142 : 162, 10, 10, 14)))
+        using (var tint = new SolidBrush(ThemePrefs.WindowTint(active)))
             g.FillRectangle(tint, bounds);
+
+        // Subtle top ambient theme glow for non-monochrome themes
+        var accent = ThemePrefs.AccentColor;
+        if (ThemePrefs.ThemeIndex > 0)
+        {
+            var glowH = Math.Min(160, bounds.Height / 2);
+            var glowRect = new Rectangle(bounds.X, bounds.Y, bounds.Width, Math.Max(4, glowH));
+            using (var lg = new LinearGradientBrush(glowRect, Color.FromArgb(active ? 26 : 14, accent.R, accent.G, accent.B), Color.FromArgb(0, accent.R, accent.G, accent.B), LinearGradientMode.Vertical))
+                g.FillRectangle(lg, glowRect);
+        }
 
         // Delicate 1px inner top specular glass highlight along the window top edge
         DrawTopSpecular(g, bounds, NativeMethods.WindowRadius, active ? 24 : 16);

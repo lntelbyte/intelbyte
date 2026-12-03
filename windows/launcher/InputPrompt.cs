@@ -29,7 +29,7 @@ internal sealed class InputPrompt : IbForm
     private Rectangle _rClose, _rSegTrack, _rReal, _rFake, _rOk, _rCancel;
     private Rectangle[] _rSegs = new Rectangle[3];
     private readonly string[] _segKinds = { "email", "phone", "custom" };
-    private readonly string[] _segLabels = { "Email", "Phone", "Custom" };
+    private readonly string[] _segLabels = { I18n.T("masks.email"), I18n.T("masks.phone"), I18n.T("masks.custom") };
     private int _hot = -1;
     private bool _pressed;
 
@@ -64,7 +64,7 @@ internal sealed class InputPrompt : IbForm
         _fNav = Program.LoadUiFont(8.4f, 500);
 
         _real = MakeField("name@company.com", "VALUE", null);
-        _fake = MakeField("leave empty for a random mask", "SHOW INSTEAD", "optional");
+        _fake = MakeField(I18n.T("prompt.ph_fake"), I18n.T("prompt.show_instead"), null);
         Controls.Add(_real);
         Controls.Add(_fake);
 
@@ -162,22 +162,22 @@ internal sealed class InputPrompt : IbForm
         if (k == "phone")
         {
             _kind = "phone";
-            _heading = "Hide a phone number";
-            _sub = "This number never appears on stream or recordings.";
+            _heading = I18n.T("prompt.hide_phone");
+            _sub = I18n.T("prompt.desc_phone");
             _real.Ghost = "+1 555 0100";
         }
         else if (k == "custom")
         {
             _kind = "custom";
-            _heading = "Hide custom text";
-            _sub = "A name, handle, or any text you want masked.";
-            _real.Ghost = "a name, handle, or any text";
+            _heading = I18n.T("prompt.hide_custom");
+            _sub = I18n.T("prompt.desc_custom");
+            _real.Ghost = I18n.T("prompt.ph_custom");
         }
         else
         {
             _kind = "email";
-            _heading = "Hide an email";
-            _sub = "This address never appears on stream or recordings.";
+            _heading = I18n.T("prompt.hide_email");
+            _sub = I18n.T("prompt.desc_email");
             _real.Ghost = "name@company.com";
         }
         if (_segAnimInit && Visible) StartAnim();
@@ -267,7 +267,7 @@ internal sealed class InputPrompt : IbForm
         using (var pen = new Pen(Color.FromArgb(18, 255, 255, 255), 1f))
             g.DrawLine(pen, 1, Header, Math.Max(1, Width - 2), Header);
 
-        PaintUtil.DrawText(g, "ADD MASK", _fBrand,
+        PaintUtil.DrawText(g, I18n.T("prompt.add_mask"), _fBrand,
             new Rectangle(24, 0, 140, Header), Color.FromArgb(161, 161, 170),
             StringAlignment.Near, StringAlignment.Center, false);
 
@@ -347,7 +347,7 @@ internal sealed class InputPrompt : IbForm
         using (var cp = UiShapes.RoundedRect(_rCancel, 9))
         using (var cpen = new Pen(Color.FromArgb(cancelHot ? 52 : 30, 255, 255, 255), 1f))
             g.DrawPath(cpen, cp);
-        PaintUtil.DrawText(g, "Cancel", _fBtn, _rCancel,
+        PaintUtil.DrawText(g, I18n.T("prompt.cancel"), _fBtn, _rCancel,
             cancelHot ? Color.White : AppTheme.TextSecondary,
             StringAlignment.Center, StringAlignment.Center, false);
 
@@ -356,7 +356,7 @@ internal sealed class InputPrompt : IbForm
         using (var op = UiShapes.RoundedRect(_rOk, 9))
         using (var ob = new SolidBrush(okFill))
             g.FillPath(ob, op);
-        PaintUtil.DrawText(g, "Add", _fBtn, _rOk, AppTheme.ActiveInk,
+        PaintUtil.DrawText(g, I18n.T("prompt.add"), _fBtn, _rOk, AppTheme.ActiveInk,
             StringAlignment.Center, StringAlignment.Center, false);
     }
 

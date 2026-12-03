@@ -560,6 +560,19 @@ export async function run(argv) {
     case 'clean':
       await cmdScrub(args);
       break;
+    case 'mask-ips': {
+      const cfg = load();
+      const val = (args[0] || '').toLowerCase();
+      if (val === 'on' || val === 'true' || val === '1') {
+        cfg.maskIps = true;
+        save(cfg);
+      } else if (val === 'off' || val === 'false' || val === '0') {
+        cfg.maskIps = false;
+        save(cfg);
+      }
+      console.log('IB_MASK_IPS=' + (cfg.maskIps ? '1' : '0'));
+      break;
+    }
 
     case 'install':
       cmdInstall();
