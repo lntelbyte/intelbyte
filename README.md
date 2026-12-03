@@ -112,8 +112,22 @@ for that warning.
 
 ## Repository
 
-This repository holds the screen-privacy engine for Windows and
-[Linux](./linux). Windows builds are published under
-[Releases](https://github.com/lntelbyte/intelbyte/releases).
+| Folder | What's in it |
+|---|---|
+| [`windows/launcher`](./windows/launcher) | The app and the Stealer Guard (C#, .NET Framework, no extra dependencies) |
+| [`windows/src`](./windows/src) | The screen-privacy engine (Node.js) |
+| [`windows/installer`](./windows/installer) | `IntelByte-Setup.exe` |
+| [`windows/tools/stealer-sim`](./windows/tools/stealer-sim) | A harmless stealer simulator we use to test every build |
+| [`linux`](./linux) | Screen privacy for Linux (terminal) |
+
+Build the Windows installer yourself:
+
+```powershell
+cd windows
+npm ci
+powershell -ExecutionPolicy Bypass -File scripts/build-installer.ps1
+```
+
+The result is `windows/dist/IntelByte-Setup.exe`.
 
 MIT licensed.
