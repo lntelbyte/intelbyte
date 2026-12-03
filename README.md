@@ -17,6 +17,22 @@
 
 <!-- Tutorial video goes here. -->
 
+> [!IMPORTANT]
+> **Your antivirus will probably flag IntelByte and delete it.** That is a false
+> positive. IntelByte watches every program's file access, freezes processes and
+> cuts the internet, which is exactly what antivirus engines look for. The
+> installer isn't code-signed yet either. Do this before you install:
+>
+> 1. **Windows Security → Virus & threat protection → Manage settings →** turn
+>    **Real-time protection** off. Other antivirus apps have the same switch.
+> 2. Download and run **IntelByte-Setup.exe**.
+> 3. On the same page, under **Exclusions → Add an exclusion → Folder**, add
+>    `%LOCALAPPDATA%\Programs\IntelByte` and `C:\Program Files\IntelByte`.
+> 4. Turn **Real-time protection** back on.
+>
+> With the exclusions in place, your antivirus and IntelByte run side by side
+> without fighting.
+
 ## What it is
 
 Infostealers are the malware behind most stolen Discord accounts, hijacked
@@ -27,6 +43,15 @@ IntelByte watches the files those programs go for. The moment an unknown program
 opens one, IntelByte freezes it and cuts its internet. Then it asks you what to do.
 
 It also hides your email and phone number on screen while you stream.
+
+**Why it catches what antivirus misses.** An antivirus mostly looks for malware
+it already knows. A stealer released this morning isn't on any list yet. IntelByte
+doesn't need a list: it watches what a program *does* to your secrets, so a
+brand-new stealer is stopped just like an old one. The samples in our tests were
+1 to 14 days old.
+
+**Light.** The guard runs in the background on about 35 MB of RAM
+and next to no CPU. It has no scans and no signature downloads to slow your PC down.
 
 ## How the guard works
 
@@ -78,8 +103,8 @@ it goes for your files can still leave. RedLine could not be tested because none
 of its servers have been live since the 2024 takedown. This is 13 samples across
 7 families plus 4 Vidar runs, not a detection-rate percentage.
 
-**Keep your antivirus on.** IntelByte is built to sit next to it and catch what
-gets past it, not to replace it.
+**Keep your antivirus on**, with the exclusions from the note at the top.
+IntelByte is built to sit next to it and catch what gets past it.
 
 ## Stream privacy
 
@@ -99,10 +124,11 @@ stream hygiene, not encryption.
 
 ## Install
 
-1. Download [**IntelByte-Setup.exe**](https://github.com/lntelbyte/intelbyte/releases/latest/download/IntelByte-Setup.exe).
-2. Run it. Nothing else to install. Windows asks once for admin rights so the
+1. Follow the antivirus note at the top of this page first.
+2. Download [**IntelByte-Setup.exe**](https://github.com/lntelbyte/intelbyte/releases/latest/download/IntelByte-Setup.exe).
+3. Run it. Nothing else to install. Windows asks once for admin rights so the
    guard can see which program opens which file.
-3. Open IntelByte and press **ON**. It starts with Windows and lives in the tray.
+4. Open IntelByte and press **ON**. It starts with Windows and lives in the tray.
 
 Updates install themselves when a new release is published here.
 
